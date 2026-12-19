@@ -161,7 +161,15 @@ Le copywriter dépose un post ; meme-train lui propose 1 à 2 visuels « Bluepri
 
 Onglet « Posts » : texte, visuel choisi, PNG téléchargeable, versions en vignettes (un toucher change la version), « Valider · brouillon Buffer » et « Annuler la validation » tant que Hermes n'a pas créé le brouillon. « Demander une nouvelle visu » : gabarit, ratio, consigne d'une ligne facultative. La nouvelle version est rendue tout de suite ; « titre : … » change le titre sur-le-champ, toute autre consigne part dans `GET /api/visual-requests` et la version revue de l'agent arrive ensuite dans l'historique. Routes : `GET /me/posts`, `POST /me/posts/<id>/visuals` `{ template, ratio, instruction? }`, `PUT /me/posts/<id>/visual` `{ visual_id }`, `POST /me/posts/<id>/validate` `{ validated }`, `GET /visuals/<id>.png`.
 
-`node scripts/render-samples.mjs <dossier>` rend les 4 gabarits dans les 2 ratios à partir de posts d'exemple.
+`node scripts/render-samples.mjs <dossier>` rend les 4 gabarits dans les 2 ratios à partir de posts d'exemple. Rendus actuels :
+
+| Flux / Architecture | Avant / Après chiffré |
+| --- | --- |
+| ![Flux](docs/visuals/flow-16x9.png) | ![Avant / Après](docs/visuals/before_after-16x9.png) |
+| **Comparatif 2 colonnes** | **Mème** |
+| ![Comparatif](docs/visuals/compare-16x9.png) | ![Mème](docs/visuals/meme-16x9.png) |
+
+Format LinkedIn 4:5 : [comparatif](docs/visuals/compare-4x5.png).
 
 ## Carte Kanban « memes qui t'attendent »
 
