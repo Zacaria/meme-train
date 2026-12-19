@@ -6,14 +6,14 @@ Boucle d'entraînement pour que les agents (Comm & X, Hermes) apprennent à prod
 
 1. Comm & X lit les likes et bookmarks 9GAG de Zacaria et tient à jour un skill « humour / memes » partagé sur Bagaj (`https://bagaj.io/mcp`).
 2. Chaque jour, Comm & X pousse un batch de 10 memes dans meme-train.
-3. Zacaria les swipe (like / nope) dans une UI façon Tinder, avec un commentaire optionnel.
+3. Zacaria les swipe (ça marche / ça ne marche pas) dans une UI façon Tinder, avec un commentaire optionnel.
 4. Comm & X relit les jugements et commentaires pour améliorer le skill Bagaj.
 
 Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← ça ne marche pas, → ça marche, coin ↗ ça marche + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
 
 ## API pour Comm & X
@@ -68,7 +68,7 @@ CF-Access-Client-Secret: <client secret>
 ```
 
 - `channels` : pour un meme ↗, les canaux visés (ids, ordre des réglages), y compris ceux déjà utilisés ; `[]` pour les autres verdicts. Changer les canaux d'un meme remet son `judged_at` à jour, il remonte donc dans la relecture.
-- `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, drôle et il le posterait sur LinkedIn).
+- `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, ça marche et il le posterait). Les valeurs gardent leur nom historique : `funny` veut dire « ça marche » (l'idée passe, l'image accroche), drôle ou non (décision 16).
 - `tags` : commentaires types cliqués ; `comment` : texte libre. Un meme rejugé remonte avec son nouveau `judged_at`.
 
 ### `GET /api/to-post[?channel=<id>]` — les memes à poster
@@ -171,5 +171,6 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 13. Le nombre de memes qui attendent Zacaria apparaît dans une carte Kanban dédiée (dans sa liste « À toi », donc dans Pilotage), pas par Discord ni notification (Zacaria, 19 déc. 2026). Une seule carte ouverte à la fois, titre mis à jour avec le nombre, fermée toute seule quand il ne reste rien ; synchro toutes les 15 min depuis la VM, sans LLM (choix de l'agent).
 14. Un post tiré d'un meme ↗ arrive en brouillon Buffer (image + texte, sur le canal visé) et Zacaria le valide dans Pilotage, onglet « À valider » ; la programmation suit le circuit J-7 existant. Rien n'est publié ni programmé sans sa validation (Zacaria, 19 déc. 2026).
 15. Rythme : 2 à 3 posts memes par semaine. Un meme n'est pas forcément drôle : il porte une idée par une image connue et accroche le regard pour que le lecteur lise le post en entier (Zacaria, 19 déc. 2026). Comm & X juge donc un meme sur l'idée qu'il porte et l'accroche, pas seulement sur l'humour.
+16. → veut dire « ça marche » : l'idée passe et l'image accroche, drôle ou non ; ← « ça ne marche pas » ; ↗ « ça marche, je le posterais ». Seuls les libellés changent ; les valeurs d'API `nope | funny | funny_postable` restent pour ne pas casser Comm & X (Zacaria, 19 déc. 2026 ; noms d'API gardés : choix de l'agent).
 13. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
 14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
