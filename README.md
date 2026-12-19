@@ -101,3 +101,4 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 8. Comm & X envoie l'URL de l'image ; le Worker la copie dans R2 à la réception, car Imgflip supprime les images peu vues (choix de l'agent).
 9. Les lots non swipés s'empilent ; Zacaria les reprend dans l'ordre (Zacaria, 19 déc. 2026).
 10. Pendant le swipe : 3 commentaires types cliquables + texte libre optionnel (Zacaria, 19 déc. 2026). Par défaut « Trop 9GAG pour LinkedIn », « Déjà vu », « Pas compris », modifiables dans les réglages de l'UI (choix de l'agent).
+11. Un meme ↗ entre dans une liste « à poster » dans meme-train ; Comm & X la reprend pour préparer les posts LinkedIn, Zacaria publie lui-même (Zacaria, 19 déc. 2026).
