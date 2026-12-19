@@ -72,3 +72,39 @@ test("batches stack up, are swiped oldest first and come back as feedback", asyn
   assert.equal((await fetch(BASE + "/img/" + first)).status, 404);
   assert.deepEqual((await (await fetch(BASE + "/me/queue")).json()).items, []);
 });
+
+test("↗ memes land in the to-post list until used, even after a re-judgment", async () => {
+  const created = await (await post("/api/batches", { date: "2026-12-17", items: [{ image_url: IMAGE, title: "A", caption: "a" }, { image_url: IMAGE, title: "B" }] })).json();
+  const [a, b] = created.items.map((i) => i.id);
+  assert.deepEqual((await (await fetch(BASE + "/api/to-post")).json()).items, []);
+
+  await post("/me/judgments", { item_id: a, verdict: "funny_postable", tags: ["Déjà vu"], comment: "top" });
+  await post("/me/judgments", { item_id: b, verdict: "funny" });
+  assert.equal((await (await fetch(BASE + "/me/queue")).json()).to_post_count, 1);
+
+  const list = (await (await fetch(BASE + "/api/to-post")).json()).items;
+  assert.equal(list.length, 1);
+  assert.equal(list[0].item_id, a);
+  assert.equal(list[0].title, "A");
+  assert.equal(list[0].caption, "a");
+  assert.deepEqual(list[0].tags, ["Déjà vu"]);
+  assert.equal(list[0].comment, "top");
+  assert.match(list[0].image_url, /\/api\/img\/.+/);
+  assert.equal((await fetch(BASE + "/api/img/" + a)).status, 200);
+  assert.equal((await (await fetch(BASE + "/me/to-post")).json()).items[0].image_url, "/img/" + a);
+
+  assert.equal((await fetch(BASE + "/api/to-post/" + b + "/used", { method: "POST" })).status, 404);
+  assert.equal((await fetch(BASE + "/api/to-post/" + a + "/used", { method: "POST" })).status, 200);
+  assert.deepEqual((await (await fetch(BASE + "/api/to-post")).json()).items, []);
+
+  await post("/me/judgments", { item_id: a, verdict: "funny_postable", comment: "encore" });
+  assert.deepEqual((await (await fetch(BASE + "/api/to-post")).json()).items, []);
+
+  // manual removal from the UI uses the same mark
+  await post("/me/judgments", { item_id: b, verdict: "funny_postable" });
+  assert.equal((await (await fetch(BASE + "/me/to-post")).json()).items.length, 1);
+  assert.equal((await fetch(BASE + "/me/to-post/" + b + "/used", { method: "POST" })).status, 200);
+  assert.equal((await (await fetch(BASE + "/me/to-post")).json()).items.length, 0);
+
+  assert.equal((await fetch(BASE + "/api/batches/2026-12-17", { method: "DELETE" })).status, 200);
+});

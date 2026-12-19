@@ -3,6 +3,7 @@ import { UI_HTML } from "./ui.js";
 const VERDICTS = ["nope", "funny", "funny_postable"];
 const MAX_ITEMS = 10;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const HOST = "meme-train.havesomecode.io";
 const MAX_QUICK = 6;
 const MAX_QUICK_LEN = 80;
 
@@ -29,6 +30,11 @@ async function route(request, env, url) {
   // Comm & X (service token)
   if (pathname === "/api/batches" && m === "POST") return createBatch(request, env);
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
+  if (pathname === "/api/to-post" && m === "GET") return toPost(env, true);
+  const usedApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/used$/);
+  if (usedApi && m === "POST") return markUsed(env, usedApi[1]);
+  const imgApi = pathname.match(/^\/api\/img\/([\w-]+)$/);
+  if (imgApi && m === "GET") return image(env, imgApi[1]);
   const del = pathname.match(/^\/api\/batches\/(\d{4}-\d{2}-\d{2})$/);
   if (del && m === "DELETE") return deleteBatch(env, del[1]);
 
@@ -40,6 +46,9 @@ async function route(request, env, url) {
   if (pathname === "/me/judgments" && m === "POST") return judge(request, env);
   if (pathname === "/me/settings" && m === "GET") return json({ quick_comments: await quickComments(env) });
   if (pathname === "/me/settings" && m === "PUT") return saveSettings(request, env);
+  if (pathname === "/me/to-post" && m === "GET") return toPost(env, false);
+  const usedMe = pathname.match(/^\/me\/to-post\/([\w-]+)\/used$/);
+  if (usedMe && m === "POST") return markUsed(env, usedMe[1]);
   const img = pathname.match(/^\/img\/([\w-]+)$/);
   if (img && m === "GET") return image(env, img[1]);
 
@@ -116,7 +125,31 @@ async function queue(env) {
     `SELECT i.id, i.date, i.title, i.caption FROM items i LEFT JOIN judgments j ON j.item_id = i.id
      WHERE j.item_id IS NULL ORDER BY i.date, i.position`,
   ).all();
-  return json({ items: results, quick_comments: await quickComments(env) });
+  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM judgments WHERE verdict = 'funny_postable' AND used_at IS NULL").first();
+  return json({ items: results, quick_comments: await quickComments(env), to_post_count: n });
+}
+
+// Memes whose current verdict is ↗ and that no post (or Zacaria) has used yet. Used marks survive a re-judgment.
+async function toPost(env, forApi) {
+  const { results } = await env.DB.prepare(
+    `SELECT i.id AS item_id, i.date, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at
+     FROM judgments j JOIN items i ON i.id = j.item_id
+     WHERE j.verdict = 'funny_postable' AND j.used_at IS NULL ORDER BY j.judged_at`,
+  ).all();
+  const items = results.map(({ source_url, tags, ...r }) => ({
+    ...r,
+    tags: JSON.parse(tags),
+    image_url: forApi ? `https://${HOST}/api/img/${r.item_id}` : `/img/${r.item_id}`,
+    ...(forApi ? { source_url } : {}),
+  }));
+  return json({ items });
+}
+
+async function markUsed(env, id) {
+  const now = new Date().toISOString();
+  const res = await env.DB.prepare("UPDATE judgments SET used_at = COALESCE(used_at, ?) WHERE item_id = ? AND verdict = 'funny_postable'").bind(now, id).run();
+  if (!res.meta.changes) throw new HttpError(404, "no ↗ meme with this id");
+  return json({ item_id: id, used: true });
 }
 
 async function quickComments(env) {

@@ -50,10 +50,24 @@ export const UI_HTML = `<!doctype html>
   .empty span { color:var(--muted); }
   #err { color:var(--nope); font-size:14px; min-height:1em; margin-top:6px; }
   .controls[hidden] { display:none; }
+  #tabs { display:flex; gap:8px; margin-bottom:8px; }
+  #tabs button { flex:1; padding:8px 6px; font-size:14px; }
+  #tabs button[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
+  #list { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:12px; padding:4px 4px 12px; }
+  #list[hidden] { display:none; }
+  .row-item { display:flex; gap:10px; background:#fffdf8; border:1.5px solid var(--ink); border-radius:12px; padding:8px; box-shadow:3px 3px 0 var(--ink); }
+  .row-item img { width:96px; height:96px; object-fit:cover; border-radius:8px; background:#111; flex:none; }
+  .row-item .body { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+  .row-item .t { font-weight:700; }
+  .row-item .c { color:var(--muted); font-size:13px; }
+  .row-item .tags { font-size:12px; color:var(--post); }
+  .row-item button { align-self:flex-start; margin-top:auto; padding:6px 10px; font-size:13px; }
 </style>
 </head>
 <body>
 <header><b>meme-train</b><div class="right"><span id="progress"></span><button id="gear" aria-label="Réglages">⚙</button></div></header>
+<div id="tabs"><button id="tab-swipe" aria-pressed="true">Swiper</button><button id="tab-post" aria-pressed="false">À poster (<span id="postn">0</span>)</button></div>
+<div id="list" hidden></div>
 <div id="stage"></div>
 <div class="controls" id="controls" hidden>
   <div class="chips" id="chips"></div>
@@ -78,6 +92,9 @@ const comment = document.getElementById("comment");
 const progress = document.getElementById("progress");
 const err = document.getElementById("err");
 const chips = document.getElementById("chips");
+const list = document.getElementById("list");
+const postn = document.getElementById("postn");
+let postCount = 0, view = "swipe";
 let total = 0, done = 0, queue = [], busy = false, quick = [], picked = new Set();
 
 async function load() {
@@ -86,8 +103,49 @@ async function load() {
   const data = await res.json();
   queue = data.items; total = queue.length; done = 0;
   setQuick(data.quick_comments);
+  setPostCount(data.to_post_count);
   render();
 }
+
+function setPostCount(n) { postCount = n; postn.textContent = n; }
+
+async function showView(v) {
+  view = v;
+  document.getElementById("tab-swipe").setAttribute("aria-pressed", String(v === "swipe"));
+  document.getElementById("tab-post").setAttribute("aria-pressed", String(v === "post"));
+  list.hidden = v !== "post";
+  stage.hidden = v !== "swipe";
+  controls.hidden = v !== "swipe" || !queue.length;
+  err.textContent = "";
+  if (v === "post") await loadPost();
+}
+
+async function loadPost() {
+  const res = await fetch("/me/to-post", { credentials: "same-origin" });
+  if (!res.ok) { err.textContent = "Chargement impossible (" + res.status + ")."; return; }
+  const items = (await res.json()).items;
+  setPostCount(items.length);
+  list.innerHTML = "";
+  if (!items.length) { const p = document.createElement("p"); p.textContent = "Rien à poster pour l'instant. Les memes ↗ arrivent ici."; list.appendChild(p); return; }
+  for (const it of items) {
+    const el = document.createElement("div"); el.className = "row-item";
+    el.innerHTML = '<img alt=""><div class="body"><div class="t"></div><div class="c"></div><div class="tags"></div><button type="button">Retirer</button></div>';
+    el.querySelector("img").src = it.image_url;
+    el.querySelector(".t").textContent = it.title || "(sans titre)";
+    el.querySelector(".c").textContent = [it.caption, it.comment].filter(Boolean).join(" · ");
+    el.querySelector(".tags").textContent = it.tags.join(" · ");
+    el.querySelector("button").onclick = async () => {
+      const r = await fetch("/me/to-post/" + it.item_id + "/used", { method: "POST", credentials: "same-origin" });
+      if (!r.ok) { err.textContent = "Pas retiré (" + r.status + ")."; return; }
+      el.remove(); setPostCount(postCount - 1);
+      if (!list.querySelector(".row-item")) loadPost();
+    };
+    list.appendChild(el);
+  }
+}
+
+document.getElementById("tab-swipe").onclick = () => showView("swipe");
+document.getElementById("tab-post").onclick = () => showView("post");
 
 function empty(title, sub) {
   stage.innerHTML = '<div class="empty"><b></b><span></span></div>';
@@ -164,6 +222,7 @@ async function decide(verdict, dx, dy) {
     const res = await fetch("/me/judgments", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
       body: JSON.stringify({ item_id: item.id, verdict, tags: [...picked], comment: comment.value.trim() }) });
     if (!res.ok) throw new Error(String(res.status));
+    if (verdict === "funny_postable") setPostCount(postCount + 1);
     queue.shift(); done++; comment.value = ""; picked.clear(); drawChips();
     setTimeout(() => { busy = false; render(); }, 250);
   } catch (e) {

@@ -13,7 +13,7 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; commentaires types (⚙ pour les modifier) et texte libre optionnels.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés (bouton Retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels.
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
 
 ## API pour Comm & X
@@ -67,6 +67,34 @@ CF-Access-Client-Secret: <client secret>
 - `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, drôle et il le posterait sur LinkedIn).
 - `tags` : commentaires types cliqués ; `comment` : texte libre. Un meme rejugé remonte avec son nouveau `judged_at`.
 
+### `GET /api/to-post` — les memes à poster
+
+Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqués utilisés, du plus ancien au plus récent jugement.
+
+```json
+{
+  "items": [
+    {
+      "item_id": "22b456b4-…",
+      "date": "2026-12-20",
+      "title": "Quand la prod tombe un vendredi",
+      "caption": "Template Drake, angle dev lead",
+      "tags": ["Déjà vu"],
+      "comment": "texte libre, ou vide",
+      "judged_at": "2026-12-20T08:12:45.120Z",
+      "image_url": "https://meme-train.havesomecode.io/api/img/22b456b4-…",
+      "source_url": "https://i.imgflip.com/xxxx.jpg"
+    }
+  ]
+}
+```
+
+- `image_url` sert la copie R2 (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
+
+### `POST /api/to-post/<item_id>/used` — marquer un meme utilisé
+
+À appeler quand le meme est dans un brouillon de post : il sort de la liste. `200` : `{ "item_id", "used": true }` ; `404` si ce meme n'est pas ↗. Rejuger le meme en ↗ ne le remet pas dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque).
+
 ### `DELETE /api/batches/<date>` — retirer un lot
 
 Supprime le lot, ses images R2 et ses jugements. `200` : `{ "deleted": "<date>", "items": <n> }` ; `404` si aucun lot.
@@ -82,7 +110,7 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
 
 ```sh
 npm install
-npm test        # wrangler dev local + parcours complet (lot → file → swipe → feedback → suppression)
+npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → suppression)
 npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
 npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
 ```
