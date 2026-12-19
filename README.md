@@ -13,7 +13,7 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés (bouton Retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés (bouton Retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
 
 ## API pour Comm & X
@@ -36,10 +36,11 @@ CF-Access-Client-Secret: <client secret>
 }
 ```
 
-- `date` : `YYYY-MM-DD`, un lot par date. `items` : 1 à 10 memes ; `image_url` en https, `title` et `caption` facultatifs.
+- `date` : `YYYY-MM-DD`, obligatoire. Sans `request_id`, le lot quotidien a pour `batch_id` sa date et il est unique par date. Avec `request_id` (chaîne identifiant une demande en attente), plusieurs lots peuvent partager la même date, sans limite.
+- `items` : 1 à 10 memes ; `image_url` en https, `title` et `caption` facultatifs.
 - Le Worker télécharge chaque image (type `image/*`, 10 Mo au plus) et la copie dans R2 avant de répondre.
-- `201` : `{ "date", "items": [{ "id", "position", "title", "caption", "image_url" }] }`.
-- `400` corps invalide, `409` lot déjà présent pour cette date, `422` image inaccessible ou pas une image (rien n'est enregistré).
+- `201` : `{ "batch_id", "date", "request_id": null, "items": [{ "id", "position", "title", "caption", "image_url" }] }` (`request_id` est renseigné pour un lot demandé).
+- `400` corps invalide, `404` demande inconnue, `409` lot quotidien déjà présent ou demande déjà livrée, `422` image inaccessible ou pas une image.
 
 ### `GET /api/feedback?since=<ISO 8601>` — relire les jugements
 
@@ -51,6 +52,7 @@ CF-Access-Client-Secret: <client secret>
     {
       "item_id": "22b456b4-…",
       "date": "2026-12-20",
+      "batch_id": "2026-12-20",
       "position": 0,
       "title": "Quand la prod tombe un vendredi",
       "caption": "Template Drake, angle dev lead",
@@ -77,6 +79,7 @@ Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqué
     {
       "item_id": "22b456b4-…",
       "date": "2026-12-20",
+      "batch_id": "2026-12-20",
       "title": "Quand la prod tombe un vendredi",
       "caption": "Template Drake, angle dev lead",
       "tags": ["Déjà vu"],
@@ -95,9 +98,19 @@ Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqué
 
 À appeler quand le meme est dans un brouillon de post : il sort de la liste. `200` : `{ "item_id", "used": true }` ; `404` si ce meme n'est pas ↗. Rejuger le meme en ↗ ne le remet pas dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque).
 
-### `DELETE /api/batches/<date>` — retirer un lot
+### `DELETE /api/batches/<batch_id>` — retirer un lot
 
-Supprime le lot, ses images R2 et ses jugements. `200` : `{ "deleted": "<date>", "items": <n> }` ; `404` si aucun lot.
+Supprime le lot, ses images R2 et ses jugements, sans modifier l'état de sa demande. `200` : `{ "deleted": "<batch_id>", "items": <n> }` ; `404` si aucun lot. Pour un lot quotidien, `batch_id` est la date.
+
+### Demandes de lots
+
+- `POST /api/batch-requests` : `{ "theme": "angle facultatif" }` (chaîne facultative, espaces retirés, 500 caractères au plus). `201` : `{ "request_id", "theme", "status": "pending", "requested_at", "webhook": "sent|failed|off" }`. Un thème invalide donne `400`.
+- `GET /api/batch-requests?status=pending|fulfilled` : filtre facultatif ; sans filtre, toutes les demandes, de la plus ancienne à la plus récente. `400` pour un statut invalide. Réponse : `{ "requests": [{ "request_id", "theme", "status", "requested_at", "fulfilled_at", "batch_id" }] }`. Les deux derniers champs valent `null` avant livraison.
+- Envoyer le `request_id` avec le lot pour marquer la demande livrée.
+
+### Webhook
+
+Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et l'en-tête `X-Meme-Train-Signature: sha256=<HMAC-SHA256 hex minuscule>`. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
 
 ### Exemple
 
@@ -130,3 +143,4 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 9. Les lots non swipés s'empilent ; Zacaria les reprend dans l'ordre (Zacaria, 19 déc. 2026).
 10. Pendant le swipe : 3 commentaires types cliquables + texte libre optionnel (Zacaria, 19 déc. 2026). Par défaut « Trop 9GAG pour LinkedIn », « Déjà vu », « Pas compris », modifiables dans les réglages de l'UI (choix de l'agent).
 11. Un meme ↗ entre dans une liste « à poster » dans meme-train ; Comm & X la reprend pour préparer les posts LinkedIn, Zacaria publie lui-même (Zacaria, 19 déc. 2026).
+12. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).

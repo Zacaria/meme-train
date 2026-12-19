@@ -19,11 +19,15 @@ export const UI_HTML = `<!doctype html>
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
   .chip { padding:7px 11px; border-radius:999px; font-size:13px; box-shadow:none; font-weight:500; }
   .chip[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
-  #settings { position:fixed; inset:0; z-index:10; background:var(--paper); padding: calc(16px + env(safe-area-inset-top)) 16px 16px; display:flex; flex-direction:column; gap:10px; }
-  #settings[hidden] { display:none; }
-  #settings textarea { height:160px; margin:0; }
-  #settings p { margin:0; color:var(--muted); font-size:14px; }
-  #settings .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  #settings, #requests { position:fixed; inset:0; z-index:10; background:var(--paper); padding: calc(16px + env(safe-area-inset-top)) 16px 16px; display:flex; flex-direction:column; gap:10px; }
+  #settings[hidden], #requests[hidden] { display:none; }
+  #settings textarea, #requests textarea { height:160px; margin:0; flex:none; }
+  #settings p, #requests p { margin:0; color:var(--muted); font-size:14px; }
+  #settings .row, #requests .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  #request-list { overflow-y:auto; min-height:0; }
+  .request-item { padding:10px 0; border-bottom:1px solid var(--muted); overflow-wrap:anywhere; }
+  .request-item small { display:block; color:var(--muted); }
+  #new-batch { padding:7px 10px; font-size:13px; white-space:nowrap; }
   #stage { position:relative; flex:1; min-height:0; touch-action:none; }
   .card { position:absolute; inset:0; display:flex; flex-direction:column; background:#fffdf8; border:1.5px solid var(--ink);
     border-radius:14px; box-shadow: 4px 4px 0 var(--ink); overflow:hidden; user-select:none; -webkit-user-select:none; will-change: transform; }
@@ -65,7 +69,7 @@ export const UI_HTML = `<!doctype html>
 </style>
 </head>
 <body>
-<header><b>meme-train</b><div class="right"><span id="progress"></span><button id="gear" aria-label="Réglages">⚙</button></div></header>
+<header><b>meme-train</b><div class="right"><span id="progress"></span><button id="new-batch">Nouveau batch</button><button id="gear" aria-label="Réglages">⚙</button></div></header>
 <div id="tabs"><button id="tab-swipe" aria-pressed="true">Swiper</button><button id="tab-post" aria-pressed="false">À poster (<span id="postn">0</span>)</button></div>
 <div id="list" hidden></div>
 <div id="stage"></div>
@@ -84,6 +88,13 @@ export const UI_HTML = `<!doctype html>
   <p>Commentaires types proposés pendant le swipe, un par ligne (6 au plus).</p>
   <textarea id="quick" maxlength="600"></textarea>
   <div class="row"><button id="cancel">Annuler</button><button id="save">Enregistrer</button></div>
+</div>
+<div id="requests" hidden>
+  <b>Nouveau batch</b>
+  <textarea id="request-theme" placeholder="Thème / angle (optionnel)" maxlength="500"></textarea>
+  <div class="row"><button id="request-cancel">Annuler</button><button id="request-send">Demander</button></div>
+  <p id="request-message" role="status"></p>
+  <div id="request-list"></div>
 </div>
 <script>
 const stage = document.getElementById("stage");
@@ -169,7 +180,7 @@ function cardEl(item, back) {
 function render() {
   progress.textContent = queue.length ? (done + 1) + " / " + total : "";
   stage.innerHTML = "";
-  if (!queue.length) return empty("Fini", "Plus rien à swiper. Le prochain lot arrivera ici.");
+  if (!queue.length) return empty("Fini", "Plus rien à swiper. Demande un nouveau batch en haut.");
   if (queue[1]) stage.appendChild(cardEl(queue[1], true));
   const top = cardEl(queue[0], false);
   stage.appendChild(top);
@@ -253,6 +264,39 @@ controls.addEventListener("click", (e) => {
   if (b.dataset.tag) { picked.has(b.dataset.tag) ? picked.delete(b.dataset.tag) : picked.add(b.dataset.tag); drawChips(); return; }
   if (b.dataset.v) decide(b.dataset.v, 0, 0);
 });
+
+const requestsPanel = document.getElementById("requests");
+const requestTheme = document.getElementById("request-theme");
+const requestMessage = document.getElementById("request-message");
+const requestList = document.getElementById("request-list");
+async function loadRequests() {
+  try {
+    const res = await fetch("/me/batch-requests", { credentials: "same-origin" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    requestList.innerHTML = "";
+    for (const r of data.requests) {
+      const row = document.createElement("div"); row.className = "request-item";
+      const title = document.createElement("b"); title.textContent = r.theme || "Sans thème";
+      const detail = document.createElement("small");
+      detail.textContent = new Date(r.requested_at).toLocaleString("fr-FR") + " · " + (r.status === "pending" ? "En cours" : "Livrée");
+      row.append(title, detail); requestList.appendChild(row);
+    }
+  } catch { requestMessage.textContent = "Chargement des demandes impossible."; }
+}
+document.getElementById("new-batch").onclick = () => { requestsPanel.hidden = false; requestMessage.textContent = ""; loadRequests(); };
+document.getElementById("request-cancel").onclick = () => { requestsPanel.hidden = true; };
+document.getElementById("request-send").onclick = async (e) => {
+  const button = e.currentTarget;
+  button.disabled = true;
+  try {
+    const res = await fetch("/me/batch-requests", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ theme: requestTheme.value }) });
+    if (!res.ok) throw new Error(String(res.status));
+    requestTheme.value = ""; requestMessage.textContent = "Demande envoyée.";
+    await loadRequests();
+  } catch { requestMessage.textContent = "Demande non envoyée, réessaie."; }
+  finally { button.disabled = false; }
+};
 
 const settings = document.getElementById("settings");
 const quickInput = document.getElementById("quick");

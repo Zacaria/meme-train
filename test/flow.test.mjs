@@ -5,16 +5,27 @@ import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer } from "node:http";
+import { createHmac } from "node:crypto";
 
 const PORT = 8799;
 const BASE = `http://localhost:${PORT}`;
 const IMAGE = "https://i.imgflip.com/1ur9b0.jpg";
 const state = mkdtempSync(join(tmpdir(), "meme-train-"));
-let dev;
+let dev, hook;
+const received = [];
+let hookStatus = 204;
 
 before(async () => {
+  hook = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push({ body: Buffer.concat(chunks).toString(), signature: req.headers['x-meme-train-signature'] });
+    res.writeHead(hookStatus).end();
+  });
+  await new Promise((resolve) => hook.listen(0, '127.0.0.1', resolve));
   execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "meme-train", "--local", "--persist-to", state], { stdio: "ignore" });
-  dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", state, "--var", "ALLOW_NO_ACCESS:1", "--local-upstream", `localhost:${PORT}`], { stdio: "ignore", detached: true });
+  dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", state, "--var", "ALLOW_NO_ACCESS:1", "--var", `BATCH_REQUEST_WEBHOOK_URL:http://127.0.0.1:${hook.address().port}/hook`, "--var", "BATCH_REQUEST_WEBHOOK_SECRET:test-secret", "--local-upstream", `localhost:${PORT}`], { stdio: "ignore", detached: true });
   for (let i = 0; i < 60; i++) {
     try { if ((await fetch(BASE + "/me/queue")).ok) return; } catch {}
     await new Promise((r) => setTimeout(r, 1000));
@@ -22,9 +33,55 @@ before(async () => {
   throw new Error("wrangler dev did not start");
 });
 
-after(() => { try { process.kill(-dev.pid); } catch {} });
+after(() => { if (dev) try { process.kill(-dev.pid); } catch {} hook?.close(); });
 
 const post = (path, body) => fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+test("request flow and signed webhook", async () => {
+  const date = '2026-12-16';
+  const items = [{ image_url: IMAGE, title: 'À la demande' }];
+  assert.equal((await post('/api/batches', { date, items })).status, 201);
+  const res = await post('/me/batch-requests', { theme: '  angle dev  ' });
+  assert.equal(res.status, 201);
+  const request = await res.json();
+  assert.equal(request.theme, 'angle dev');
+  assert.equal(request.webhook, 'sent');
+  const body = JSON.stringify({ request_id: request.request_id, theme: request.theme, requested_at: request.requested_at });
+  assert.equal(received.at(-1).body, body);
+  assert.equal(received.at(-1).signature, 'sha256=' + createHmac('sha256', 'test-secret').update(body).digest('hex'));
+  assert.ok((await (await fetch(BASE + '/api/batch-requests?status=pending')).json()).requests.some(r => r.request_id === request.request_id));
+  const made = await post('/api/batches', { date, request_id: request.request_id, items });
+  assert.equal(made.status, 201);
+  const batch = await made.json();
+  assert.equal(batch.request_id, request.request_id);
+  const fulfilled = (await (await fetch(BASE + '/api/batch-requests?status=fulfilled')).json()).requests.find(r => r.request_id === request.request_id);
+  assert.equal(fulfilled.batch_id, batch.batch_id);
+  assert.ok((await (await fetch(BASE + '/me/batch-requests')).json()).requests.some(r => r.request_id === request.request_id));
+  assert.equal((await post('/api/batches', { date, request_id: request.request_id, items })).status, 409);
+  assert.equal((await post('/api/batches', { date, request_id: 'unknown', items })).status, 404);
+  assert.equal((await post('/me/batch-requests', { theme: 'x'.repeat(501) })).status, 400);
+  assert.ok((await (await fetch(BASE + '/me/queue')).json()).items.some(i => i.id === batch.items[0].id));
+  assert.equal((await fetch(BASE + '/api/batches/' + batch.batch_id, { method: 'DELETE' })).status, 200);
+  assert.equal((await fetch(BASE + '/api/batches/' + batch.batch_id, { method: 'DELETE' })).status, 404);
+  assert.equal((await (await fetch(BASE + '/api/batch-requests?status=fulfilled')).json()).requests.find(r => r.request_id === request.request_id).batch_id, batch.batch_id);
+  assert.equal((await fetch(BASE + '/api/batch-requests?status=invalid')).status, 400);
+  assert.equal((await post('/api/batch-requests', { theme: 10 })).status, 400);
+  assert.equal((await fetch(BASE + '/api/batches/' + date, { method: 'DELETE' })).status, 200);
+});
+
+test("failed webhook leaves the API request pending", async () => {
+  hookStatus = 503;
+  try {
+    const response = await post('/api/batch-requests', {});
+    assert.equal(response.status, 201);
+    const request = await response.json();
+    assert.equal(request.theme, '');
+    assert.equal(request.webhook, 'failed');
+    assert.ok((await (await fetch(BASE + '/api/batch-requests?status=pending')).json()).requests.some(r => r.request_id === request.request_id));
+    const row = execFileSync('npx', ['wrangler', 'd1', 'execute', 'meme-train', '--local', '--persist-to', state, '--json', '--command', `SELECT webhook FROM batch_requests WHERE id = '${request.request_id}'`], { encoding: 'utf8' });
+    assert.equal(JSON.parse(row)[0].results[0].webhook, 'failed');
+  } finally { hookStatus = 204; }
+});
 
 test("batches stack up, are swiped oldest first and come back as feedback", async () => {
   assert.equal((await post("/api/batches", { date: "2026-12-19", items: [] })).status, 400);

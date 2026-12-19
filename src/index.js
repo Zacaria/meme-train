@@ -29,13 +29,15 @@ async function route(request, env, url) {
 
   // Comm & X (service token)
   if (pathname === "/api/batches" && m === "POST") return createBatch(request, env);
+  if (pathname === "/api/batch-requests" && m === "POST") return createBatchRequest(request, env);
+  if (pathname === "/api/batch-requests" && m === "GET") return listBatchRequests(env, url);
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
   if (pathname === "/api/to-post" && m === "GET") return toPost(env, true);
   const usedApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/used$/);
   if (usedApi && m === "POST") return markUsed(env, usedApi[1]);
   const imgApi = pathname.match(/^\/api\/img\/([\w-]+)$/);
   if (imgApi && m === "GET") return image(env, imgApi[1]);
-  const del = pathname.match(/^\/api\/batches\/(\d{4}-\d{2}-\d{2})$/);
+  const del = pathname.match(/^\/api\/batches\/([\w-]+)$/);
   if (del && m === "DELETE") return deleteBatch(env, del[1]);
 
   // Zacaria (Access, email)
@@ -43,6 +45,8 @@ async function route(request, env, url) {
     return new Response(UI_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
   if (pathname === "/me/queue" && m === "GET") return queue(env);
+  if (pathname === "/me/batch-requests" && m === "POST") return createBatchRequest(request, env);
+  if (pathname === "/me/batch-requests" && m === "GET") return listBatchRequests(env, url, true);
   if (pathname === "/me/judgments" && m === "POST") return judge(request, env);
   if (pathname === "/me/settings" && m === "GET") return json({ quick_comments: await quickComments(env) });
   if (pathname === "/me/settings" && m === "PUT") return saveSettings(request, env);
@@ -67,9 +71,16 @@ async function createBatch(request, env) {
       if (it[k] !== undefined && typeof it[k] !== "string") throw new HttpError(400, `items[${i}].${k} must be a string`);
     }
   });
-  if (await env.DB.prepare("SELECT 1 FROM batches WHERE date = ?").bind(date).first()) {
+  if (body.request_id !== undefined && typeof body.request_id !== "string") throw new HttpError(400, "request_id must be a string");
+  const requestId = body.request_id === undefined ? null : body.request_id;
+  if (requestId !== null) {
+    const row = await env.DB.prepare("SELECT status FROM batch_requests WHERE id = ?").bind(requestId).first();
+    if (!row) throw new HttpError(404, "unknown request_id");
+    if (row.status !== "pending") throw new HttpError(409, "request already fulfilled");
+  } else if (await env.DB.prepare("SELECT 1 FROM batches WHERE id = ?").bind(date).first()) {
     throw new HttpError(409, "a batch already exists for this date; DELETE it first");
   }
+  const batchId = requestId === null ? date : crypto.randomUUID();
 
   const stored = [];
   for (const [i, it] of items.entries()) {
@@ -85,45 +96,92 @@ async function createBatch(request, env) {
   }
 
   const now = new Date().toISOString();
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO batches (date, created_at) VALUES (?, ?)").bind(date, now),
-    ...stored.map((s) =>
-      env.DB.prepare("INSERT INTO items (id, date, position, title, caption, source_url, content_type) VALUES (?, ?, ?, ?, ?, ?, ?)")
-        .bind(s.id, date, s.position, s.title, s.caption, s.source_url, s.content_type),
-    ),
-  ]);
-  return json({ date, items: stored.map(({ id, position, title, caption, source_url }) => ({ id, position, title, caption, image_url: source_url })) }, 201);
+  try {
+    await env.DB.batch([
+      requestId === null
+        ? env.DB.prepare("INSERT INTO batches (id, date, request_id, created_at) VALUES (?, ?, ?, ?)").bind(batchId, date, requestId, now)
+        : env.DB.prepare("INSERT INTO batches (id, date, request_id, created_at) SELECT ?, ?, id, ? FROM batch_requests WHERE id = ? AND status = 'pending'").bind(batchId, date, now, requestId),
+      ...stored.map((s) =>
+        env.DB.prepare("INSERT INTO items (id, batch_id, position, title, caption, source_url, content_type) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .bind(s.id, batchId, s.position, s.title, s.caption, s.source_url, s.content_type),
+      ),
+      ...(requestId === null ? [] : [env.DB.prepare("UPDATE batch_requests SET status='fulfilled', fulfilled_at=?, batch_id=? WHERE id=? AND status='pending'").bind(now, batchId, requestId)]),
+    ]);
+  } catch (error) {
+    await env.IMAGES.delete(stored.map(s => s.id));
+    if (requestId !== null && (await env.DB.prepare("SELECT status FROM batch_requests WHERE id = ?").bind(requestId).first())?.status === "fulfilled") throw new HttpError(409, "request already fulfilled");
+    if (requestId === null && await env.DB.prepare("SELECT 1 FROM batches WHERE id = ?").bind(date).first()) throw new HttpError(409, "a batch already exists for this date; DELETE it first");
+    throw error;
+  }
+  return json({ batch_id: batchId, date, request_id: requestId, items: stored.map(({ id, position, title, caption, source_url }) => ({ id, position, title, caption, image_url: source_url })) }, 201);
+}
+
+async function createBatchRequest(request, env) {
+  const body = await readJson(request);
+  if (!body || (body.theme !== undefined && typeof body.theme !== "string")) throw new HttpError(400, "theme must be a string");
+  const theme = (body.theme ?? "").trim();
+  if (theme.length > 500) throw new HttpError(400, "theme must be at most 500 characters");
+  const request_id = crypto.randomUUID();
+  const requested_at = new Date().toISOString();
+  await env.DB.prepare("INSERT INTO batch_requests (id, theme, status, requested_at) VALUES (?, ?, 'pending', ?)").bind(request_id, theme, requested_at).run();
+  let webhook = "off";
+  if (env.BATCH_REQUEST_WEBHOOK_URL && env.BATCH_REQUEST_WEBHOOK_SECRET) {
+    try {
+      const payload = JSON.stringify({ request_id, theme, requested_at });
+      const encoder = new TextEncoder();
+      const key = await crypto.subtle.importKey("raw", encoder.encode(env.BATCH_REQUEST_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+      const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
+      const hex = Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, "0")).join("");
+      const response = await fetch(env.BATCH_REQUEST_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json", "X-Meme-Train-Signature": `sha256=${hex}` }, body: payload, signal: AbortSignal.timeout(5000) });
+      webhook = response.ok ? "sent" : "failed";
+      if (!response.ok) console.error("batch request webhook failed", response.status);
+    } catch (error) {
+      webhook = "failed";
+      console.error("batch request webhook failed", error);
+    }
+  }
+  await env.DB.prepare("UPDATE batch_requests SET webhook = ? WHERE id = ?").bind(webhook, request_id).run();
+  return json({ request_id, theme, status: "pending", requested_at, webhook }, 201);
+}
+
+async function listBatchRequests(env, url, recent = false) {
+  const status = url.searchParams.get("status");
+  if (!recent && status !== null && !["pending", "fulfilled"].includes(status)) throw new HttpError(400, "invalid status");
+  const query = `SELECT id AS request_id, theme, status, requested_at, fulfilled_at, batch_id FROM batch_requests${!recent && status !== null ? " WHERE status = ?" : ""} ORDER BY requested_at ${recent ? "DESC" : "ASC"}, rowid ${recent ? "DESC" : "ASC"}${recent ? " LIMIT 10" : ""}`;
+  const statement = env.DB.prepare(query);
+  const { results } = await (!recent && status !== null ? statement.bind(status) : statement).all();
+  return json({ requests: results });
 }
 
 async function listFeedback(env, url) {
   const since = url.searchParams.get("since") || "1970-01-01T00:00:00.000Z";
   if (Number.isNaN(Date.parse(since))) throw new HttpError(400, "since must be an ISO 8601 timestamp");
   const { results } = await env.DB.prepare(
-    `SELECT i.id AS item_id, i.date, i.position, i.title, i.caption, i.source_url AS image_url, j.verdict, j.tags, j.comment, j.judged_at
-     FROM judgments j JOIN items i ON i.id = j.item_id
+    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.position, i.title, i.caption, i.source_url AS image_url, j.verdict, j.tags, j.comment, j.judged_at
+     FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
      WHERE j.judged_at > ? ORDER BY j.judged_at`,
   ).bind(new Date(since).toISOString()).all();
   return json({ feedback: results.map((r) => ({ ...r, tags: JSON.parse(r.tags) })) });
 }
 
-async function deleteBatch(env, date) {
-  const { results } = await env.DB.prepare("SELECT id FROM items WHERE date = ?").bind(date).all();
-  const found = await env.DB.prepare("SELECT 1 FROM batches WHERE date = ?").bind(date).first();
-  if (!found) throw new HttpError(404, "no batch for this date");
+async function deleteBatch(env, id) {
+  const { results } = await env.DB.prepare("SELECT id FROM items WHERE batch_id = ?").bind(id).all();
+  const found = await env.DB.prepare("SELECT 1 FROM batches WHERE id = ?").bind(id).first();
+  if (!found) throw new HttpError(404, "no batch for this id");
   if (results.length) await env.IMAGES.delete(results.map((r) => r.id));
   await env.DB.batch([
-    env.DB.prepare("DELETE FROM judgments WHERE item_id IN (SELECT id FROM items WHERE date = ?)").bind(date),
-    env.DB.prepare("DELETE FROM items WHERE date = ?").bind(date),
-    env.DB.prepare("DELETE FROM batches WHERE date = ?").bind(date),
+    env.DB.prepare("DELETE FROM judgments WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
+    env.DB.prepare("DELETE FROM items WHERE batch_id = ?").bind(id),
+    env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
   ]);
-  return json({ deleted: date, items: results.length });
+  return json({ deleted: id, items: results.length });
 }
 
 // Every unswiped meme, oldest batch first: missed days stack up.
 async function queue(env) {
   const { results } = await env.DB.prepare(
-    `SELECT i.id, i.date, i.title, i.caption FROM items i LEFT JOIN judgments j ON j.item_id = i.id
-     WHERE j.item_id IS NULL ORDER BY i.date, i.position`,
+    `SELECT i.id, b.date, i.title, i.caption FROM items i JOIN batches b ON b.id = i.batch_id LEFT JOIN judgments j ON j.item_id = i.id
+     WHERE j.item_id IS NULL ORDER BY b.date, b.created_at, i.position`,
   ).all();
   const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM judgments WHERE verdict = 'funny_postable' AND used_at IS NULL").first();
   return json({ items: results, quick_comments: await quickComments(env), to_post_count: n });
@@ -132,8 +190,8 @@ async function queue(env) {
 // Memes whose current verdict is ↗ and that no post (or Zacaria) has used yet. Used marks survive a re-judgment.
 async function toPost(env, forApi) {
   const { results } = await env.DB.prepare(
-    `SELECT i.id AS item_id, i.date, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at
-     FROM judgments j JOIN items i ON i.id = j.item_id
+    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at
+     FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
      WHERE j.verdict = 'funny_postable' AND j.used_at IS NULL ORDER BY j.judged_at`,
   ).all();
   const items = results.map(({ source_url, tags, ...r }) => ({
