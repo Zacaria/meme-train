@@ -18,6 +18,8 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 3. Un seul utilisateur pour l'instant, Zacaria : l'UI est derrière Cloudflare Access (Zacaria, 19 déc. 2026).
 4. Comm & X (agent cloud) appelle l'API avec un jeton de service dédié (Cloudflare Access service token), jamais en anonyme (choix de l'agent).
 5. Deux signaux par meme, en un seul geste : « drôle » et « je le posterais sur LinkedIn ». Swipe ← nope, → drôle, coin ↗ drôle + je le posterais ; commentaire optionnel (Zacaria, 19 déc. 2026 ; attribution des directions : choix de l'agent).
-6. Génération des memes avec Memelord (MCP `https://www.memelord.com/api/mcp`, OAuth) ou Imgflip (`caption_image`, gratuit) (Zacaria, 19 déc. 2026). Memelord en premier : 420 memes image offerts via Hermes ; Imgflip en secours (choix de l'agent).
+6. Génération des memes avec Memelord (MCP `https://www.memelord.com/api/mcp`) ou Imgflip (`caption_image`, gratuit ; le filigrane ne gêne pas) (Zacaria, 19 déc. 2026).
+7. C'est Comm & X qui génère les 10 memes du jour et les pousse par l'API ; Hermes construit et héberge meme-train (Zacaria, 19 déc. 2026).
+8. Comm & X envoie l'URL de l'image ; le Worker la copie dans R2 à la réception, car Imgflip supprime les images peu vues (choix de l'agent).
 
 Les points encore ouverts sont tranchés avec Zacaria (grill) avant la première carte de développement.
