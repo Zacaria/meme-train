@@ -1,0 +1,17 @@
+{
+  "name": "meme-train",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply meme-train --local && wrangler dev --var ALLOW_NO_ACCESS:1 --local-upstream localhost:8787",
+    "test": "node --test test/*.test.mjs",
+    "deploy": "wrangler d1 migrations apply meme-train --remote && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.176.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261216.1": true
+  }
+}

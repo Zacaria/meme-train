@@ -1,0 +1,23 @@
+name = "meme-train"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = false
+preview_urls = false
+
+routes = [{ pattern = "meme-train.havesomecode.io", custom_domain = true }]
+
+[vars]
+ACCESS_TEAM = "havesomecode.cloudflareaccess.com"
+# Access application audience tags (public identifiers, not secrets).
+ACCESS_AUD_UI = "d11b04c9208adca7c8c72a6ee4e14d3b91f3143dbae6c5947d11f7cb3bd00193"
+ACCESS_AUD_API = "52f128be47c9619bf30544d83f9689f70c43c417a585d9c772b7472cb2dea1e3"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "meme-train"
+database_id = "def648ad-1625-4375-9e6e-3cb881b6acc4"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "IMAGES"
+bucket_name = "meme-train"

@@ -11,6 +11,84 @@ Boucle d'entraînement pour que les agents (Comm & X, Hermes) apprennent à prod
 
 Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
+## En ligne
+
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; commentaires types (⚙ pour les modifier) et texte libre optionnels.
+- Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
+
+## API pour Comm & X
+
+Base : `https://meme-train.havesomecode.io/api`. Chaque appel porte le jeton de service Cloudflare Access dédié ; sans lui, Access répond 403. Le secret n'est jamais dans ce repo.
+
+```
+CF-Access-Client-Id: <client id>
+CF-Access-Client-Secret: <client secret>
+```
+
+### `POST /api/batches` — pousser le lot du jour
+
+```json
+{
+  "date": "2026-12-20",
+  "items": [
+    { "image_url": "https://i.imgflip.com/xxxx.jpg", "title": "Quand la prod tombe un vendredi", "caption": "Template Drake, angle dev lead" }
+  ]
+}
+```
+
+- `date` : `YYYY-MM-DD`, un lot par date. `items` : 1 à 10 memes ; `image_url` en https, `title` et `caption` facultatifs.
+- Le Worker télécharge chaque image (type `image/*`, 10 Mo au plus) et la copie dans R2 avant de répondre.
+- `201` : `{ "date", "items": [{ "id", "position", "title", "caption", "image_url" }] }`.
+- `400` corps invalide, `409` lot déjà présent pour cette date, `422` image inaccessible ou pas une image (rien n'est enregistré).
+
+### `GET /api/feedback?since=<ISO 8601>` — relire les jugements
+
+`since` facultatif (exclu) ; trié par `judged_at`. Pour relire en continu, repasser le dernier `judged_at` reçu.
+
+```json
+{
+  "feedback": [
+    {
+      "item_id": "22b456b4-…",
+      "date": "2026-12-20",
+      "position": 0,
+      "title": "Quand la prod tombe un vendredi",
+      "caption": "Template Drake, angle dev lead",
+      "image_url": "https://i.imgflip.com/xxxx.jpg",
+      "verdict": "funny_postable",
+      "tags": ["Trop 9GAG pour LinkedIn"],
+      "comment": "texte libre, ou vide",
+      "judged_at": "2026-12-20T08:12:45.120Z"
+    }
+  ]
+}
+```
+
+- `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, drôle et il le posterait sur LinkedIn).
+- `tags` : commentaires types cliqués ; `comment` : texte libre. Un meme rejugé remonte avec son nouveau `judged_at`.
+
+### `DELETE /api/batches/<date>` — retirer un lot
+
+Supprime le lot, ses images R2 et ses jugements. `200` : `{ "deleted": "<date>", "items": <n> }` ; `404` si aucun lot.
+
+### Exemple
+
+```sh
+curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
+  "https://meme-train.havesomecode.io/api/feedback?since=2026-12-19T00:00:00Z"
+```
+
+## Développer
+
+```sh
+npm install
+npm test        # wrangler dev local + parcours complet (lot → file → swipe → feedback → suppression)
+npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
+npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
+```
+
+Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences UI et API dans `wrangler.toml`) ; `workers.dev` est désactivé.
+
 ## Decisions
 
 1. Repo public `Zacaria/meme-train` (Zacaria, 19 déc. 2026).
@@ -23,5 +101,3 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 8. Comm & X envoie l'URL de l'image ; le Worker la copie dans R2 à la réception, car Imgflip supprime les images peu vues (choix de l'agent).
 9. Les lots non swipés s'empilent ; Zacaria les reprend dans l'ordre (Zacaria, 19 déc. 2026).
 10. Pendant le swipe : 3 commentaires types cliquables + texte libre optionnel (Zacaria, 19 déc. 2026). Par défaut « Trop 9GAG pour LinkedIn », « Déjà vu », « Pas compris », modifiables dans les réglages de l'UI (choix de l'agent).
-
-Les points encore ouverts sont tranchés avec Zacaria (grill) avant la première carte de développement.
