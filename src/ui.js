@@ -77,13 +77,40 @@ export const UI_HTML = `<!doctype html>
   .chan-row { display:grid; grid-template-columns:1fr auto; gap:6px; }
   .chan-row input { font:inherit; padding:8px 10px; border:1.5px solid var(--ink); border-radius:10px; background:#fffdf8; min-width:0; }
   .chan-row button { padding:6px 12px; }
+  #posts { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; gap:16px; padding:4px 4px 84px; }
+  .post-card { width:100%; max-width:720px; margin:0 auto; }
+  .post-card .dl { font: 13px ui-monospace, monospace; color:var(--ink); align-self:flex-start; padding:6px 0; }
+  #posts[hidden] { display:none; }
+  .post-card { background:#fffdf8; border:1.5px solid var(--ink); border-radius:12px; padding:10px; box-shadow:3px 3px 0 var(--ink); display:flex; flex-direction:column; gap:8px; }
+  .post-card .meta { display:flex; justify-content:space-between; gap:8px; font: 12px ui-monospace, monospace; color:var(--muted); }
+  .post-card .meta .state { color:var(--post); font-weight:700; }
+  .post-card .text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; max-height:7.2em; overflow:hidden; }
+  .post-card .text.open { max-height:none; }
+  .post-card .more { align-self:flex-start; padding:4px 8px; font-size:12px; box-shadow:none; }
+  .post-card .visual { width:100%; border-radius:8px; background:#0B1220; display:block; }
+  .post-card .visual.r169 { aspect-ratio:1200/675; } .post-card .visual.r45 { aspect-ratio:1080/1350; max-height:70vh; object-fit:contain; }
+  .post-card .vlabel { font: 12px ui-monospace, monospace; color:var(--muted); }
+  .versions { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
+  .versions button { flex:none; padding:3px; border-radius:8px; box-shadow:none; display:flex; flex-direction:column; align-items:center; gap:2px; font: 11px ui-monospace, monospace; min-width:44px; }
+  .versions button[aria-pressed="true"] { border-width:3px; border-color:var(--funny); }
+  .versions img { height:56px; border-radius:5px; display:block; }
+  .post-card .btns { display:flex; flex-wrap:wrap; gap:8px; }
+  .post-card .btns button { padding:10px 12px; font-size:14px; min-height:44px; }
+  .post-card .validate { color:var(--funny); }
+  .regen { display:flex; flex-direction:column; gap:8px; border-top:1px dashed var(--muted); padding-top:8px; }
+  .regen[hidden] { display:none; }
+  .regen .chips { margin-top:0; }
+  .regen .chip { min-height:36px; }
+  .regen input { font:inherit; padding:10px 12px; border:1.5px solid var(--ink); border-radius:10px; background:#fffdf8; width:100%; }
+  .regen small, .post-card .pending { color:var(--muted); font-size:13px; }
 </style>
 </head>
 <body>
 <header><b>meme-train</b><div class="right"><span id="progress"></span><button id="new-batch">Nouveau batch</button><button id="gear" aria-label="Réglages">⚙</button></div></header>
-<div id="tabs"><button id="tab-swipe" aria-pressed="true">Swiper</button><button id="tab-post" aria-pressed="false">À poster (<span id="postn">0</span>)</button></div>
+<div id="tabs"><button id="tab-swipe" aria-pressed="true">Swiper</button><button id="tab-post" aria-pressed="false">À poster (<span id="postn">0</span>)</button><button id="tab-posts" aria-pressed="false">Posts (<span id="postsn">0</span>)</button></div>
 <div id="filter" hidden></div>
 <div id="list" hidden></div>
+<div id="posts" hidden></div>
 <div id="chanbar" hidden></div>
 <div id="stage"></div>
 <div class="controls" id="controls" hidden>
@@ -121,6 +148,8 @@ const err = document.getElementById("err");
 const chips = document.getElementById("chips");
 const list = document.getElementById("list");
 const postn = document.getElementById("postn");
+const postsn = document.getElementById("postsn");
+const postsEl = document.getElementById("posts");
 let postCount = 0, view = "swipe";
 let total = 0, done = 0, queue = [], busy = false, quick = [], picked = new Set();
 let channels = [], filter = null, last = null;
@@ -135,6 +164,7 @@ async function load() {
   setQuick(data.quick_comments);
   channels = data.channels;
   setPostCount(data.to_post_count);
+  postsn.textContent = data.posts_count;
   render();
 }
 
@@ -144,13 +174,16 @@ async function showView(v) {
   view = v;
   document.getElementById("tab-swipe").setAttribute("aria-pressed", String(v === "swipe"));
   document.getElementById("tab-post").setAttribute("aria-pressed", String(v === "post"));
+  document.getElementById("tab-posts").setAttribute("aria-pressed", String(v === "posts"));
   list.hidden = v !== "post";
+  postsEl.hidden = v !== "posts";
   filterBar.hidden = v !== "post";
   chanBar.hidden = v !== "swipe" || !last;
   stage.hidden = v !== "swipe";
   controls.hidden = v !== "swipe" || !queue.length;
   err.textContent = "";
   if (v === "post") await loadPost();
+  if (v === "posts") await loadPosts();
 }
 
 function drawFilter() {
@@ -224,6 +257,114 @@ chanBar.addEventListener("click", async (e) => {
 
 document.getElementById("tab-swipe").onclick = () => showView("swipe");
 document.getElementById("tab-post").onclick = () => showView("post");
+document.getElementById("tab-posts").onclick = () => showView("posts");
+
+// --- Posts: copywriter drafts with their Blueprint Sombre visuals, validated here before the Buffer draft.
+const TEMPLATES = [["flow", "Flux / Architecture"], ["before_after", "Avant / Après chiffré"], ["compare", "Comparatif 2 colonnes"], ["meme", "Mème"]];
+const RATIOS = [["16:9", "16:9 · X"], ["4:5", "4:5 · LinkedIn"]];
+const STATE_LABEL = { draft: "Brouillon", pending_buffer: "Validé · part dans Buffer", in_buffer: "Dans Buffer" };
+const tplName = (id) => (TEMPLATES.find((t) => t[0] === id) || [id, id])[1];
+const openRegen = new Set();
+
+async function loadPosts() {
+  const res = await fetch("/me/posts", { credentials: "same-origin" });
+  if (!res.ok) { err.textContent = "Chargement impossible (" + res.status + ")."; return; }
+  const posts = (await res.json()).posts;
+  postsn.textContent = posts.filter((p) => p.state === "draft").length;
+  postsEl.innerHTML = "";
+  if (!posts.length) { const p = document.createElement("p"); p.textContent = "Aucun post pour l'instant. Les brouillons du copywriter arrivent ici avec leurs visuels."; postsEl.appendChild(p); return; }
+  for (const post of posts) postsEl.appendChild(postCard(post));
+}
+
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+
+async function send(url, method, body) {
+  const r = await fetch(url, { method, credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) { let m = ""; try { m = (await r.json()).error || ""; } catch {} throw new Error(r.status + (m ? " · " + m : "")); }
+  return r.json();
+}
+
+function replaceCard(card, post) { card.replaceWith(postCard(post)); postsn.textContent = [...postsEl.querySelectorAll(".post-card[data-state=draft]")].length; }
+
+function postCard(post) {
+  const card = el("div", "post-card"); card.dataset.state = post.state;
+  const meta = el("div", "meta"); meta.append(el("span", "", chanName(post.channel) + " · " + frDate(post.created_at.slice(0, 10))), el("span", "state", STATE_LABEL[post.state] || post.state));
+  card.appendChild(meta);
+  if (post.title) card.appendChild(el("b", "", post.title));
+  const text = el("div", "text", post.text); card.appendChild(text);
+  if (post.text.split(String.fromCharCode(10)).length > 4 || post.text.length > 260) {
+    const more = el("button", "more", "Lire tout"); more.type = "button";
+    more.onclick = () => { const open = text.classList.toggle("open"); more.textContent = open ? "Replier" : "Lire tout"; };
+    card.appendChild(more);
+  }
+  const current = post.visuals.find((v) => v.id === post.visual_id);
+  if (current) {
+    const img = el("img", "visual " + (current.ratio === "4:5" ? "r45" : "r169")); img.alt = "Visuel " + tplName(current.template); img.src = current.image_url;
+    const label = el("div", "vlabel", "v" + current.version + " · " + tplName(current.template) + " · " + current.ratio + (current.instruction ? " · « " + current.instruction + " »" : ""));
+    const dl = el("a", "dl", "Télécharger le PNG"); dl.href = current.image_url; dl.download = "post-" + post.id.slice(0, 8) + "-v" + current.version + ".png";
+    card.append(img, label, dl);
+  }
+  if (post.visuals.length > 1) {
+    const strip = el("div", "versions");
+    for (const v of post.visuals) {
+      const b = el("button"); b.type = "button"; b.disabled = post.state !== "draft";
+      b.setAttribute("aria-pressed", String(v.id === post.visual_id)); b.setAttribute("aria-label", "Version " + v.version + ", " + tplName(v.template) + ", " + v.ratio);
+      const t = el("img"); t.alt = ""; t.src = v.image_url; b.append(t, el("span", "", "v" + v.version));
+      b.onclick = async () => {
+        try { replaceCard(card, await send("/me/posts/" + post.id + "/visual", "PUT", { visual_id: v.id })); err.textContent = ""; }
+        catch (e) { err.textContent = "Version non choisie (" + e.message + ")."; }
+      };
+      strip.appendChild(b);
+    }
+    card.appendChild(strip);
+  }
+  for (const r of post.requests.filter((r) => r.status === "pending")) card.appendChild(el("div", "pending", "Consigne transmise à l'agent, nouvelle version à venir : « " + r.instruction + " »"));
+
+  const btns = el("div", "btns");
+  if (post.state === "draft") {
+    const ok = el("button", "validate", "Valider · brouillon Buffer"); ok.type = "button";
+    ok.onclick = async () => {
+      try { replaceCard(card, await send("/me/posts/" + post.id + "/validate", "POST", { validated: true })); err.textContent = ""; }
+      catch (e) { err.textContent = "Pas validé (" + e.message + ")."; }
+    };
+    const again = el("button", "", "Demander une nouvelle visu"); again.type = "button";
+    again.setAttribute("aria-expanded", String(openRegen.has(post.id)));
+    btns.append(ok, again);
+    card.appendChild(btns);
+    const form = regenForm(post, current, card);
+    form.hidden = !openRegen.has(post.id);
+    again.onclick = () => { form.hidden = !form.hidden; again.setAttribute("aria-expanded", String(!form.hidden)); form.hidden ? openRegen.delete(post.id) : openRegen.add(post.id); };
+    card.appendChild(form);
+  } else if (post.state === "pending_buffer") {
+    const back = el("button", "", "Annuler la validation"); back.type = "button";
+    back.onclick = async () => {
+      try { replaceCard(card, await send("/me/posts/" + post.id + "/validate", "POST", { validated: false })); err.textContent = ""; }
+      catch (e) { err.textContent = "Validation non annulée (" + e.message + ")."; }
+    };
+    btns.appendChild(back); card.appendChild(btns);
+  }
+  return card;
+}
+
+function regenForm(post, current, card) {
+  const form = el("div", "regen");
+  let template = current ? current.template : "flow", ratio = current ? current.ratio : (post.channel === "linkedin" ? "4:5" : "16:9");
+  const chipRow = (options, get, set) => {
+    const row = el("div", "chips");
+    const draw = () => { row.innerHTML = ""; for (const [id, name] of options) { const b = el("button", "chip", name); b.type = "button"; b.setAttribute("aria-pressed", String(get() === id)); b.onclick = () => { set(id); draw(); }; row.appendChild(b); } };
+    draw(); return row;
+  };
+  const input = el("input"); input.type = "text"; input.maxLength = 200; input.placeholder = "Consigne d'une ligne (optionnel), ex. « titre : 45 min → 4 min »";
+  const go = el("button", "", "Générer la nouvelle version"); go.type = "button";
+  const note = el("small", "", "« titre : … » change le titre tout de suite. Toute autre consigne part à l'agent, qui renverra une version revue.");
+  go.onclick = async () => {
+    go.disabled = true; go.textContent = "Génération…";
+    try { openRegen.delete(post.id); replaceCard(card, await send("/me/posts/" + post.id + "/visuals", "POST", { template, ratio, instruction: input.value })); err.textContent = ""; }
+    catch (e) { err.textContent = "Pas de nouvelle visu (" + e.message + ")."; go.disabled = false; go.textContent = "Générer la nouvelle version"; }
+  };
+  form.append(chipRow(TEMPLATES, () => template, (v) => { template = v; }), chipRow(RATIOS, () => ratio, (v) => { ratio = v; }), input, go, note);
+  return form;
+}
 
 function empty(title, sub) {
   stage.innerHTML = '<div class="empty"><b></b><span></span></div>';
@@ -398,5 +539,6 @@ document.getElementById("save").onclick = async () => {
 };
 load();
 </script>
+<script src="https://havesome-feedback.havesomecode.io/widget.js" data-project="meme-train" data-lang="fr" defer></script>
 </body>
 </html>`;

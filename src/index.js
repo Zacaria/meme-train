@@ -1,4 +1,8 @@
 import { UI_HTML } from "./ui.js";
+import { HttpError, json, readJson } from "./http.js";
+import {
+  answerVisualRequest, createPost, listPosts, listVisualRequests, markPostInBuffer, postsCount, requestVisual, selectVisual, validatePost, visualPng,
+} from "./posts.js";
 
 const VERDICTS = ["nope", "funny", "funny_postable"];
 const MAX_ITEMS = 10;
@@ -45,13 +49,20 @@ async function route(request, env, url) {
   if (usedApi && m === "POST") return markUsed(request, env, usedApi[1]);
   const imgApi = pathname.match(/^\/api\/img\/([\w-]+)$/);
   if (imgApi && m === "GET") return image(env, imgApi[1]);
+  if (pathname === "/api/posts" && m === "POST") return createPost(request, env);
+  if (pathname === "/api/posts" && m === "GET") return listPosts(env, url, true);
+  const postBuffer = pathname.match(/^\/api\/posts\/([\w-]+)\/in-buffer$/);
+  if (postBuffer && m === "POST") return markPostInBuffer(env, postBuffer[1]);
+  if (pathname === "/api/visual-requests" && m === "GET") return listVisualRequests(env, url);
+  const answer = pathname.match(/^\/api\/visual-requests\/([\w-]+)\/visual$/);
+  if (answer && m === "POST") return answerVisualRequest(request, env, answer[1]);
+  const visualApi = pathname.match(/^\/api\/visuals\/([\w-]+)\.png$/);
+  if (visualApi && m === "GET") return visualPng(env, visualApi[1]);
   const del = pathname.match(/^\/api\/batches\/([\w-]+)$/);
   if (del && m === "DELETE") return deleteBatch(env, del[1]);
 
   // Zacaria (Access, email)
-  if (pathname === "/" && m === "GET") {
-    return new Response(UI_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
-  }
+  if (pathname === "/" && m === "GET") return page();
   if (pathname === "/me/queue" && m === "GET") return queue(env);
   if (pathname === "/me/batch-requests" && m === "POST") return createBatchRequest(request, env);
   if (pathname === "/me/batch-requests" && m === "GET") return listBatchRequests(env, url, true);
@@ -63,10 +74,42 @@ async function route(request, env, url) {
   if (pathname === "/me/to-post" && m === "GET") return toPost(env, url, false);
   const usedMe = pathname.match(/^\/me\/to-post\/([\w-]+)\/used$/);
   if (usedMe && m === "POST") return markUsed(request, env, usedMe[1]);
+  if (pathname === "/me/posts" && m === "GET") return listPosts(env, url, false);
+  const postMe = pathname.match(/^\/me\/posts\/([\w-]+)\/(visuals|visual|validate)$/);
+  if (postMe && postMe[2] === "visuals" && m === "POST") return requestVisual(request, env, postMe[1]);
+  if (postMe && postMe[2] === "visual" && m === "PUT") return selectVisual(request, env, postMe[1]);
+  if (postMe && postMe[2] === "validate" && m === "POST") return validatePost(request, env, postMe[1]);
+  const visualMe = pathname.match(/^\/visuals\/([\w-]+)\.png$/);
+  if (visualMe && m === "GET") return visualPng(env, visualMe[1]);
   const img = pathname.match(/^\/img\/([\w-]+)$/);
   if (img && m === "GET") return image(env, img[1]);
 
   return json({ error: "not_found" }, 404);
+}
+
+// The page's only third parties: the havesome-feedback widget (script, form iframe) and Turnstile inside it.
+const FEEDBACK = "https://havesome-feedback.havesomecode.io";
+const TURNSTILE = "https://challenges.cloudflare.com";
+
+function page() {
+  const nonce = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  const csp = [
+    "default-src 'self'",
+    `script-src 'self' 'nonce-${nonce}' ${FEEDBACK} ${TURNSTILE}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    `connect-src 'self' ${FEEDBACK}`,
+    `frame-src ${FEEDBACK} ${TURNSTILE}`,
+    "worker-src 'self' blob:",
+    "font-src 'self' data:",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+  return new Response(UI_HTML.replaceAll("<script", `<script nonce="${nonce}"`), {
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": csp },
+  });
 }
 
 async function createBatch(request, env) {
@@ -208,7 +251,7 @@ async function queue(env) {
     `SELECT COUNT(DISTINCT j.item_id) AS n FROM judgments j JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL
      JOIN channels c ON c.id = jc.channel WHERE j.verdict = 'funny_postable'`,
   ).first();
-  return json({ items: results, quick_comments: await quickComments(env), channels: await channelList(env), to_post_count: n });
+  return json({ items: results, quick_comments: await quickComments(env), channels: await channelList(env), to_post_count: n, posts_count: await postsCount(env) });
 }
 
 // Memes whose current verdict is ↗ and that still have a channel to post on. `channels` lists the channels left
@@ -491,23 +534,3 @@ function b64text(s) {
   return new TextDecoder().decode(b64bytes(s));
 }
 
-// --- helpers
-
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function readJson(request) {
-  try {
-    return await request.json();
-  } catch {
-    throw new HttpError(400, "body must be JSON");
-  }
-}
-
-function json(data, status = 200) {
-  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
-}
