@@ -33,6 +33,7 @@ async function route(request, env, url) {
   if (pathname === "/api/batches" && m === "POST") return createBatch(request, env);
   if (pathname === "/api/batch-requests" && m === "POST") return createBatchRequest(request, env);
   if (pathname === "/api/batch-requests" && m === "GET") return listBatchRequests(env, url);
+  if (pathname === "/api/pending" && m === "GET") return pending(env);
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
   if (pathname === "/api/to-post" && m === "GET") return toPost(env, url, true);
   if (pathname === "/api/to-post/drafts" && m === "GET") return listDrafts(env, url);
@@ -186,6 +187,15 @@ async function deleteBatch(env, id) {
     env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
   ]);
   return json({ deleted: id, items: results.length });
+}
+
+// How many memes still wait for Zacaria's swipe, and the date of the oldest one.
+async function pending(env) {
+  const row = await env.DB.prepare(
+    `SELECT COUNT(*) AS count, MIN(b.date) AS oldest_date FROM items i JOIN batches b ON b.id = i.batch_id
+     LEFT JOIN judgments j ON j.item_id = i.id WHERE j.item_id IS NULL`,
+  ).first();
+  return json({ count: row.count, oldest_date: row.oldest_date });
 }
 
 // Every unswiped meme, oldest batch first: missed days stack up.

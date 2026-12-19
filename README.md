@@ -106,6 +106,10 @@ Les brouillons sont propres à chaque paire (meme, canal), avec un texte distinc
 - `GET /api/to-post/drafts[?state=pending_buffer|in_buffer]` : sans filtre, tous les brouillons des memes actuellement ↗, triés par `draft_at` puis `item_id`. `200` : `{ "drafts": [{ "item_id", "channel", "state", "text", "draft_at", "date", "batch_id", "title", "caption", "image_url", "source_url" }] }`. `image_url` est la copie R2 servie par `/api/img/<item_id>`, `source_url` l'URL d'origine. `400` si `state` est invalide.
 - `POST /api/to-post/<item_id>/in-buffer` : corps JSON `{ "channel": "linkedin" }`. Après création du brouillon Buffer par Hermes, passe de `pending_buffer` à `in_buffer`. `200` : `{ "item_id", "channel", "state": "in_buffer" }` (idempotent) ; `400` si le corps ou le canal est invalide ; `404` si le meme n'est pas ↗ ou si ce canal n'a pas de brouillon.
 
+### `GET /api/pending` — combien de memes attendent Zacaria
+
+`200` : `{ "count": <n>, "oldest_date": "YYYY-MM-DD" | null }` : memes pas encore swipés, date du lot le plus ancien (`null` si `count` vaut 0). Lu toutes les 15 min par `scripts/pending_card.py` (voir « Carte Kanban »).
+
 ### `POST /api/to-post/<item_id>/used` — marquer un meme utilisé
 
 À appeler quand le meme est dans un brouillon de post pour un canal : corps `{ "channel": "x" }`. Le meme sort de la liste de ce canal et reste à poster sur les autres. Sans corps, tous les canaux du meme sont marqués. `200` : `{ "item_id", "channel": "x" | null, "used": true }` (idempotent) ; `404` si ce meme n'est pas ↗ ou ne vise pas ce canal ; `400` si `channel` n'est pas une chaîne. Rejuger le meme en ↗ ne remet pas un canal utilisé dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque, par canal).
@@ -135,11 +139,15 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
   "https://meme-train.havesomecode.io/api/feedback?since=2026-12-19T00:00:00Z"
 ```
 
+## Carte Kanban « memes qui t'attendent »
+
+`scripts/pending_card.py` (sans LLM) tourne sur la VM Hermes toutes les 15 min (`meme-train-pending.timer`, unités dans `scripts/systemd/`). Il lit `GET /api/pending` avec le jeton de service (`~/.config/meme-train/comm-x-service-token.env`) et tient une seule carte bloquée sur le board `personal-projects` (projet `meme-train`), donc dans « À toi » de Pilotage : `count > 0` sans carte ouverte → création « Swiper les N memes qui t'attendent dans meme-train » ; nombre changé → titre mis à jour ; `count = 0` → carte terminée (`complete --force`, jamais `unblock`). L'id de la carte ouverte est dans `~/.local/state/meme-train/pending-card.json`. `python3 scripts/pending_card.py --dry-run` affiche l'action sans rien écrire.
+
 ## Développer
 
 ```sh
 npm install
-npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression)
+npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression) + logique de la carte Kanban
 npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
 npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
 ```

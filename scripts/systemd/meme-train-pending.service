@@ -1,0 +1,8 @@
+[Unit]
+Description=meme-train: sync the "memes waiting" Kanban card (0 LLM)
+
+[Service]
+Type=oneshot
+Environment=PATH=/home/hermes/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=HERMES_HOME=/home/hermes/.hermes
+ExecStart=/usr/bin/python3 /home/hermes/repos/meme-train/scripts/pending_card.py

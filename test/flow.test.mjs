@@ -37,6 +37,18 @@ after(() => { if (dev) try { process.kill(-dev.pid); } catch {} hook?.close(); }
 
 const post = (path, body) => fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
+test("pending count and oldest date follow the swipes", async () => {
+  const get = async () => (await fetch(BASE + "/api/pending")).json();
+  assert.deepEqual(await get(), { count: 0, oldest_date: null });
+  const created = await (await post("/api/batches", { date: "2026-12-14", items: [{ image_url: IMAGE, title: "P1" }, { image_url: IMAGE, title: "P2" }] })).json();
+  assert.deepEqual(await get(), { count: 2, oldest_date: "2026-12-14" });
+  await post("/me/judgments", { item_id: created.items[0].id, verdict: "nope" });
+  assert.deepEqual(await get(), { count: 1, oldest_date: "2026-12-14" });
+  await post("/me/judgments", { item_id: created.items[1].id, verdict: "funny" });
+  assert.deepEqual(await get(), { count: 0, oldest_date: null });
+  assert.equal((await fetch(BASE + "/api/batches/2026-12-14", { method: "DELETE" })).status, 200);
+});
+
 test("request flow and signed webhook", async () => {
   const date = '2026-12-16';
   const items = [{ image_url: IMAGE, title: 'À la demande' }];
