@@ -143,6 +143,16 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
 
 `scripts/pending_card.py` (sans LLM) tourne sur la VM Hermes toutes les 15 min (`meme-train-pending.timer`, unités dans `scripts/systemd/`). Il lit `GET /api/pending` avec le jeton de service (`~/.config/meme-train/comm-x-service-token.env`) et tient une seule carte bloquée sur le board `personal-projects` (projet `meme-train`), donc dans « À toi » de Pilotage : `count > 0` sans carte ouverte → création « Swiper les N memes qui t'attendent dans meme-train » ; nombre changé → titre mis à jour ; `count = 0` → carte terminée (`complete --force`, jamais `unblock`). L'id de la carte ouverte est dans `~/.local/state/meme-train/pending-card.json`. `python3 scripts/pending_card.py --dry-run` affiche l'action sans rien écrire.
 
+## Textes Comm & X → Notion → Buffer
+
+Décision 14. Le job cron Hermes `meme-train : textes Comm & X → Notion → brouillon Buffer` (profil `default`, toutes les 15 min) lance `scripts/route_drafts.py prepare` comme moniteur ; l'agent ne se réveille que si la liste change.
+
+1. `prepare` lit `GET /api/to-post/drafts?state=pending_buffer`. Pour chaque texte : une page dans la base Notion « Editorial ideas » (Stage Draft, Channels, texte, lien image `/img/<item_id>`), relue après création ; l'image R2 est copiée dans `~/.local/state/meme-train/img/`. Une ligne JSON par texte encore sans brouillon Buffer.
+2. L'agent crée le brouillon Buffer (canal LinkedIn ou X, tag `meme-train`, `saveToDraft`, daté au premier jour ouvré à J+8 à l'heure habituelle du canal) et attache l'image dans l'éditeur Buffer (l'upload MCP n'aboutit pas).
+3. `route_drafts.py done <item_id> <channel> <buffer_post_id>` enregistre le lien Notion ↔ Buffer dans `~/.local/state/meme-train/route-drafts.json` puis appelle `POST /api/to-post/<item_id>/in-buffer`.
+
+Rien n'est programmé ici : Zacaria valide dans Pilotage (« À valider »), puis le job J-7 habituel programme. Le script ne touche pas `~/.hermes/cron/buffer_notes_state.json`. `python3 scripts/route_drafts.py demo` lance l'auto-test.
+
 ## Développer
 
 ```sh
