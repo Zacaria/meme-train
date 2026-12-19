@@ -1,0 +1,21 @@
+# meme-train
+
+Boucle d'entraînement pour que les agents (Comm & X, Hermes) apprennent à produire des memes alignés sur l'humour réel de Zacaria, pour sa communication LinkedIn.
+
+## La boucle
+
+1. Comm & X lit les likes et bookmarks 9GAG de Zacaria et tient à jour un skill « humour / memes » partagé sur Bagaj (`https://bagaj.io/mcp`).
+2. Chaque jour, Comm & X pousse un batch de 10 memes dans meme-train.
+3. Zacaria les swipe (like / nope) dans une UI façon Tinder, avec un commentaire optionnel.
+4. Comm & X relit les jugements et commentaires pour améliorer le skill Bagaj.
+
+Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
+
+## Decisions
+
+1. Repo public `Zacaria/meme-train` (Zacaria, 19 déc. 2026).
+2. Stack habituelle : Cloudflare Workers + D1 (+ R2 pour les images) (Zacaria, 19 déc. 2026).
+3. Un seul utilisateur pour l'instant, Zacaria : l'UI est derrière Cloudflare Access (Zacaria, 19 déc. 2026).
+4. Comm & X (agent cloud) appelle l'API avec un jeton de service dédié (Cloudflare Access service token), jamais en anonyme (choix de l'agent).
+
+Les points encore ouverts sont tranchés avec Zacaria (grill) avant la première carte de développement.
