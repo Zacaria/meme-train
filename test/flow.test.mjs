@@ -120,7 +120,7 @@ test("batches stack up, are swiped oldest first and come back as feedback", asyn
   assert.deepEqual((await (await fetch(BASE + "/me/queue")).json()).items.map((i) => i.title), ["Un", "Deux"]);
 
   const saved = await fetch(BASE + "/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ quick_comments: [" Trop long ", "", "Bof"] }) });
-  assert.deepEqual(await saved.json(), { quick_comments: ["Trop long", "Bof"] });
+  assert.deepEqual((await saved.json()).quick_comments, ["Trop long", "Bof"]);
   assert.deepEqual((await (await fetch(BASE + "/me/settings")).json()).quick_comments, ["Trop long", "Bof"]);
 
   for (const date of ["2026-12-19", "2026-12-18"]) {
@@ -164,4 +164,73 @@ test("↗ memes land in the to-post list until used, even after a re-judgment", 
   assert.equal((await (await fetch(BASE + "/me/to-post")).json()).items.length, 0);
 
   assert.equal((await fetch(BASE + "/api/batches/2026-12-17", { method: "DELETE" })).status, 200);
+});
+
+test("↗ memes target channels: filter, per-channel used mark, editable channel list", async () => {
+  const get = async (path) => (await fetch(BASE + path)).json();
+  const created = await (await post("/api/batches", { date: "2026-12-15", items: [{ image_url: IMAGE, title: "Both" }, { image_url: IMAGE, title: "LinkedIn only" }, { image_url: IMAGE, title: "Default" }] })).json();
+  const [both, onlyLi, dflt] = created.items.map((i) => i.id);
+  assert.deepEqual((await get("/me/settings")).channels, [{ id: "linkedin", name: "LinkedIn" }, { id: "x", name: "X" }]);
+
+  // validation
+  assert.equal((await post("/me/judgments", { item_id: both, verdict: "funny_postable", channels: [] })).status, 400);
+  assert.equal((await post("/me/judgments", { item_id: both, verdict: "funny_postable", channels: ["mastodon"] })).status, 400);
+  assert.equal((await post("/me/judgments", { item_id: both, verdict: "funny", channels: ["x"] })).status, 400);
+
+  // no channels sent: every channel; explicit list: only those
+  assert.deepEqual((await (await post("/me/judgments", { item_id: both, verdict: "funny_postable" })).json()).channels, ["linkedin", "x"]);
+  assert.deepEqual((await (await post("/me/judgments", { item_id: dflt, verdict: "funny_postable" })).json()).channels, ["linkedin", "x"]);
+  await post("/me/judgments", { item_id: onlyLi, verdict: "funny_postable", channels: ["linkedin"] });
+  const put = (id, channels) => fetch(BASE + "/me/judgments/" + id + "/channels", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ channels }) });
+  assert.equal((await put(dflt, [])).status, 400);
+  assert.equal((await put(dflt, ["linkedin"])).status, 200); // the UI un-ticks X
+  assert.equal((await put("nope-id", ["x"])).status, 404);
+
+  const titles = (r) => r.items.map((i) => i.title).sort();
+  const all = await get("/api/to-post");
+  assert.deepEqual(titles(all), ["Both", "Default", "LinkedIn only"]);
+  assert.deepEqual(all.items.find((i) => i.title === "Both").channels, ["linkedin", "x"]);
+  assert.deepEqual(all.items.find((i) => i.title === "Default").channels, ["linkedin"]);
+  assert.deepEqual(titles(await get("/api/to-post?channel=x")), ["Both"]);
+  assert.deepEqual(titles(await get("/api/to-post?channel=linkedin")), ["Both", "Default", "LinkedIn only"]);
+  assert.equal((await fetch(BASE + "/api/to-post?channel=mastodon")).status, 400);
+  assert.deepEqual(titles(await get("/me/to-post?channel=x")), ["Both"]);
+  assert.equal((await get("/me/queue")).to_post_count, 3);
+
+  const fb = (await get("/api/feedback?since=2000-01-01")).feedback.filter((f) => [both, onlyLi, dflt].includes(f.item_id));
+  assert.deepEqual(fb.find((f) => f.item_id === dflt).channels, ["linkedin"]);
+  assert.deepEqual(fb.find((f) => f.item_id === both).channels, ["linkedin", "x"]);
+
+  // used is per channel
+  const used = (id, body) => fetch(BASE + "/api/to-post/" + id + "/used", { method: "POST", headers: { "content-type": "application/json" }, body: body && JSON.stringify(body) });
+  assert.equal((await used(both, { channel: "mastodon" })).status, 404);
+  assert.equal((await used(onlyLi, { channel: "x" })).status, 404);
+  assert.equal((await used(both, { channel: "linkedin" })).status, 200);
+  assert.deepEqual(titles(await get("/api/to-post?channel=linkedin")), ["Default", "LinkedIn only"]);
+  assert.deepEqual((await get("/api/to-post?channel=x")).items.map((i) => i.channels), [["x"]]);
+  assert.equal((await used(both, { channel: "x" })).status, 200);
+  assert.deepEqual(titles(await get("/api/to-post")), ["Default", "LinkedIn only"]);
+  assert.equal((await used(onlyLi)).status, 200); // no channel: every channel
+  assert.deepEqual(titles(await get("/api/to-post")), ["Default"]);
+  assert.equal((await get("/me/queue")).to_post_count, 1);
+
+  // channels are editable: rename keeps the id, new one gets a slug, removal drops its rows
+  const save = (channels) => fetch(BASE + "/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ channels }) });
+  assert.equal((await save([])).status, 400);
+  assert.equal((await save([{ id: "ghost", name: "Ghost" }])).status, 400);
+  const edited = await (await save([{ id: "linkedin", name: "LinkedIn perso" }, { name: "Mastodon ✨" }, { id: "x", name: "X" }])).json();
+  assert.deepEqual(edited.channels, [{ id: "linkedin", name: "LinkedIn perso" }, { id: "mastodon", name: "Mastodon ✨" }, { id: "x", name: "X" }]);
+  assert.deepEqual(titles(await get("/api/to-post?channel=linkedin")), ["Default"]);
+  await put(dflt, ["mastodon", "x"]);
+  assert.deepEqual((await get("/api/to-post")).items[0].channels, ["mastodon", "x"]);
+  assert.equal((await save([{ id: "linkedin", name: "LinkedIn" }, { id: "x", name: "X" }])).status, 200); // drops mastodon
+  assert.deepEqual((await get("/api/to-post")).items[0].channels, ["x"]);
+  assert.equal((await fetch(BASE + "/api/to-post?channel=mastodon")).status, 400);
+
+  // quick-comment-only saves keep working and leave channels alone
+  assert.equal((await fetch(BASE + "/me/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ quick_comments: ["Bof"] }) })).status, 200);
+  assert.equal((await get("/me/settings")).channels.length, 2);
+
+  assert.equal((await fetch(BASE + "/api/batches/2026-12-15", { method: "DELETE" })).status, 200);
+  assert.deepEqual((await get("/api/to-post")).items, []);
 });

@@ -6,6 +6,8 @@ const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const HOST = "meme-train.havesomecode.io";
 const MAX_QUICK = 6;
 const MAX_QUICK_LEN = 80;
+const MAX_CHANNELS = 8;
+const MAX_CHANNEL_LEN = 30;
 
 export default {
   async fetch(request, env) {
@@ -32,9 +34,9 @@ async function route(request, env, url) {
   if (pathname === "/api/batch-requests" && m === "POST") return createBatchRequest(request, env);
   if (pathname === "/api/batch-requests" && m === "GET") return listBatchRequests(env, url);
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
-  if (pathname === "/api/to-post" && m === "GET") return toPost(env, true);
+  if (pathname === "/api/to-post" && m === "GET") return toPost(env, url, true);
   const usedApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/used$/);
-  if (usedApi && m === "POST") return markUsed(env, usedApi[1]);
+  if (usedApi && m === "POST") return markUsed(request, env, usedApi[1]);
   const imgApi = pathname.match(/^\/api\/img\/([\w-]+)$/);
   if (imgApi && m === "GET") return image(env, imgApi[1]);
   const del = pathname.match(/^\/api\/batches\/([\w-]+)$/);
@@ -48,11 +50,13 @@ async function route(request, env, url) {
   if (pathname === "/me/batch-requests" && m === "POST") return createBatchRequest(request, env);
   if (pathname === "/me/batch-requests" && m === "GET") return listBatchRequests(env, url, true);
   if (pathname === "/me/judgments" && m === "POST") return judge(request, env);
-  if (pathname === "/me/settings" && m === "GET") return json({ quick_comments: await quickComments(env) });
+  const chanMe = pathname.match(/^\/me\/judgments\/([\w-]+)\/channels$/);
+  if (chanMe && m === "PUT") return changeChannels(request, env, chanMe[1]);
+  if (pathname === "/me/settings" && m === "GET") return json({ quick_comments: await quickComments(env), channels: await channelList(env) });
   if (pathname === "/me/settings" && m === "PUT") return saveSettings(request, env);
-  if (pathname === "/me/to-post" && m === "GET") return toPost(env, false);
+  if (pathname === "/me/to-post" && m === "GET") return toPost(env, url, false);
   const usedMe = pathname.match(/^\/me\/to-post\/([\w-]+)\/used$/);
-  if (usedMe && m === "POST") return markUsed(env, usedMe[1]);
+  if (usedMe && m === "POST") return markUsed(request, env, usedMe[1]);
   const img = pathname.match(/^\/img\/([\w-]+)$/);
   if (img && m === "GET") return image(env, img[1]);
 
@@ -161,7 +165,8 @@ async function listFeedback(env, url) {
      FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
      WHERE j.judged_at > ? ORDER BY j.judged_at`,
   ).bind(new Date(since).toISOString()).all();
-  return json({ feedback: results.map((r) => ({ ...r, tags: JSON.parse(r.tags) })) });
+  const targeted = await targetedChannels(env);
+  return json({ feedback: results.map((r) => ({ ...r, tags: JSON.parse(r.tags), channels: r.verdict === "funny_postable" ? targeted.get(r.item_id) || [] : [] })) });
 }
 
 async function deleteBatch(env, id) {
@@ -170,6 +175,7 @@ async function deleteBatch(env, id) {
   if (!found) throw new HttpError(404, "no batch for this id");
   if (results.length) await env.IMAGES.delete(results.map((r) => r.id));
   await env.DB.batch([
+    env.DB.prepare("DELETE FROM judgment_channels WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
     env.DB.prepare("DELETE FROM judgments WHERE item_id IN (SELECT id FROM items WHERE batch_id = ?)").bind(id),
     env.DB.prepare("DELETE FROM items WHERE batch_id = ?").bind(id),
     env.DB.prepare("DELETE FROM batches WHERE id = ?").bind(id),
@@ -183,31 +189,130 @@ async function queue(env) {
     `SELECT i.id, b.date, i.title, i.caption FROM items i JOIN batches b ON b.id = i.batch_id LEFT JOIN judgments j ON j.item_id = i.id
      WHERE j.item_id IS NULL ORDER BY b.date, b.created_at, i.position`,
   ).all();
-  const { n } = await env.DB.prepare("SELECT COUNT(*) AS n FROM judgments WHERE verdict = 'funny_postable' AND used_at IS NULL").first();
-  return json({ items: results, quick_comments: await quickComments(env), to_post_count: n });
+  const { n } = await env.DB.prepare(
+    `SELECT COUNT(DISTINCT j.item_id) AS n FROM judgments j JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL
+     JOIN channels c ON c.id = jc.channel WHERE j.verdict = 'funny_postable'`,
+  ).first();
+  return json({ items: results, quick_comments: await quickComments(env), channels: await channelList(env), to_post_count: n });
 }
 
-// Memes whose current verdict is ↗ and that no post (or Zacaria) has used yet. Used marks survive a re-judgment.
-async function toPost(env, forApi) {
+// Memes whose current verdict is ↗ and that still have a channel to post on. `channels` lists the channels left
+// for each meme; ?channel=<id> keeps only the memes still to post there. Used marks survive a re-judgment.
+async function toPost(env, url, forApi) {
+  const channel = url.searchParams.get("channel");
+  if (channel !== null && !(await channelList(env)).some((c) => c.id === channel)) throw new HttpError(400, "unknown channel");
   const { results } = await env.DB.prepare(
-    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at
+    `SELECT i.id AS item_id, b.date, b.id AS batch_id, i.title, i.caption, i.source_url, j.tags, j.comment, j.judged_at, jc.channel
      FROM judgments j JOIN items i ON i.id = j.item_id JOIN batches b ON b.id = i.batch_id
-     WHERE j.verdict = 'funny_postable' AND j.used_at IS NULL ORDER BY j.judged_at`,
+     JOIN judgment_channels jc ON jc.item_id = j.item_id AND jc.used_at IS NULL JOIN channels c ON c.id = jc.channel
+     WHERE j.verdict = 'funny_postable' ORDER BY j.judged_at, i.id, c.position`,
   ).all();
-  const items = results.map(({ source_url, tags, ...r }) => ({
-    ...r,
-    tags: JSON.parse(tags),
-    image_url: forApi ? `https://${HOST}/api/img/${r.item_id}` : `/img/${r.item_id}`,
-    ...(forApi ? { source_url } : {}),
-  }));
-  return json({ items });
+  const byItem = new Map();
+  for (const { source_url, tags, channel: ch, ...r } of results) {
+    if (!byItem.has(r.item_id)) {
+      byItem.set(r.item_id, {
+        ...r,
+        tags: JSON.parse(tags),
+        channels: [],
+        image_url: forApi ? `https://${HOST}/api/img/${r.item_id}` : `/img/${r.item_id}`,
+        ...(forApi ? { source_url } : {}),
+      });
+    }
+    byItem.get(r.item_id).channels.push(ch);
+  }
+  return json({ items: [...byItem.values()].filter((it) => channel === null || it.channels.includes(channel)) });
 }
 
-async function markUsed(env, id) {
+// Body {channel} marks that channel used; no body marks every channel of the meme.
+async function markUsed(request, env, id) {
+  let channel = null;
+  if ((await request.clone().text()).trim()) {
+    const body = await readJson(request);
+    if (!body || (body.channel !== undefined && body.channel !== null && typeof body.channel !== "string")) throw new HttpError(400, "channel must be a string");
+    channel = body.channel ?? null;
+  }
   const now = new Date().toISOString();
-  const res = await env.DB.prepare("UPDATE judgments SET used_at = COALESCE(used_at, ?) WHERE item_id = ? AND verdict = 'funny_postable'").bind(now, id).run();
+  const res = await env.DB.prepare(
+    `UPDATE judgment_channels SET used_at = COALESCE(used_at, ?1) WHERE item_id = ?2 AND (?3 IS NULL OR channel = ?3)
+     AND item_id IN (SELECT item_id FROM judgments WHERE verdict = 'funny_postable')`,
+  ).bind(now, id, channel).run();
+  if (!res.meta.changes) throw new HttpError(404, "no ↗ meme with this id" + (channel === null ? "" : " for this channel"));
+  return json({ item_id: id, channel, used: true });
+}
+
+async function channelList(env) {
+  const { results } = await env.DB.prepare("SELECT id, name FROM channels ORDER BY position").all();
+  return results;
+}
+
+async function targetedChannels(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT jc.item_id, jc.channel FROM judgment_channels jc JOIN channels c ON c.id = jc.channel ORDER BY c.position",
+  ).all();
+  const map = new Map();
+  for (const r of results) map.set(r.item_id, [...(map.get(r.item_id) || []), r.channel]);
+  return map;
+}
+
+// Validates a list of channel ids against the channels table; defaults to all of them.
+async function pickChannels(env, raw) {
+  const known = (await channelList(env)).map((c) => c.id);
+  if (raw === undefined) return known;
+  if (!Array.isArray(raw) || !raw.length || raw.some((c) => typeof c !== "string" || !known.includes(c))) {
+    throw new HttpError(400, `channels must be a non-empty list of channel ids (${known.join(", ")})`);
+  }
+  return [...new Set(raw)];
+}
+
+// Sets which channels a ↗ meme targets; keeps the used mark of channels that stay.
+function channelStatements(env, itemId, channels) {
+  return [
+    env.DB.prepare(`DELETE FROM judgment_channels WHERE item_id = ? AND channel NOT IN (${channels.map(() => "?").join(",")})`).bind(itemId, ...channels),
+    ...channels.map((c) => env.DB.prepare("INSERT OR IGNORE INTO judgment_channels (item_id, channel) VALUES (?, ?)").bind(itemId, c)),
+  ];
+}
+
+async function changeChannels(request, env, itemId) {
+  const body = await readJson(request);
+  const channels = await pickChannels(env, body?.channels === undefined ? [] : body.channels);
+  const judgedAt = new Date().toISOString();
+  const res = await env.DB.prepare("UPDATE judgments SET judged_at = ? WHERE item_id = ? AND verdict = 'funny_postable'").bind(judgedAt, itemId).run();
   if (!res.meta.changes) throw new HttpError(404, "no ↗ meme with this id");
-  return json({ item_id: id, used: true });
+  await env.DB.batch(channelStatements(env, itemId, channels));
+  return json({ item_id: itemId, channels, judged_at: judgedAt });
+}
+
+function slug(name) {
+  return name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "canal";
+}
+
+// List of {id?, name} in display order: known ids are renamed, new names get a slug, missing channels are removed.
+async function saveChannels(env, list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_CHANNELS) throw new HttpError(400, `channels must be a list of 1 to ${MAX_CHANNELS} channels`);
+  const existing = new Set((await channelList(env)).map((c) => c.id));
+  const used = new Set();
+  const final = list.map((c) => {
+    const name = typeof c?.name === "string" ? c.name.trim() : "";
+    if (!name || name.length > MAX_CHANNEL_LEN) throw new HttpError(400, `each channel needs a name of at most ${MAX_CHANNEL_LEN} characters`);
+    if (c.id !== undefined && (typeof c.id !== "string" || !existing.has(c.id))) throw new HttpError(400, "unknown channel id");
+    return { id: c.id, name };
+  });
+  for (const c of final) if (c.id !== undefined) { if (used.has(c.id)) throw new HttpError(400, "duplicate channel id"); used.add(c.id); }
+  for (const c of final) {
+    if (c.id !== undefined) continue;
+    const base = slug(c.name);
+    let id = base;
+    for (let n = 2; existing.has(id) || used.has(id); n++) id = `${base}-${n}`;
+    c.id = id; used.add(id);
+  }
+  const keep = final.map((c) => c.id);
+  const marks = keep.map(() => "?").join(",");
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM judgment_channels WHERE channel NOT IN (${marks})`).bind(...keep),
+    env.DB.prepare(`DELETE FROM channels WHERE id NOT IN (${marks})`).bind(...keep),
+    ...final.map((c, i) => env.DB.prepare("INSERT INTO channels (id, name, position) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, position = excluded.position").bind(c.id, c.name, i)),
+  ]);
+  return channelList(env);
 }
 
 async function quickComments(env) {
@@ -217,14 +322,21 @@ async function quickComments(env) {
 
 async function saveSettings(request, env) {
   const body = await readJson(request);
-  const list = body.quick_comments;
-  if (!Array.isArray(list) || list.length > MAX_QUICK) throw new HttpError(400, `quick_comments must be a list of at most ${MAX_QUICK} texts`);
-  const clean = list.map((t) => (typeof t === "string" ? t.trim() : "")).filter(Boolean);
-  if (clean.some((t) => t.length > MAX_QUICK_LEN)) throw new HttpError(400, `each quick comment is at most ${MAX_QUICK_LEN} characters`);
-  await env.DB.prepare(
-    "INSERT INTO settings (key, value) VALUES ('quick_comments', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-  ).bind(JSON.stringify(clean)).run();
-  return json({ quick_comments: clean });
+  if (body.quick_comments === undefined && body.channels === undefined) throw new HttpError(400, "quick_comments or channels is required");
+  let clean;
+  if (body.quick_comments !== undefined) {
+    const list = body.quick_comments;
+    if (!Array.isArray(list) || list.length > MAX_QUICK) throw new HttpError(400, `quick_comments must be a list of at most ${MAX_QUICK} texts`);
+    clean = list.map((t) => (typeof t === "string" ? t.trim() : "")).filter(Boolean);
+    if (clean.some((t) => t.length > MAX_QUICK_LEN)) throw new HttpError(400, `each quick comment is at most ${MAX_QUICK_LEN} characters`);
+  }
+  if (body.channels !== undefined) await saveChannels(env, body.channels);
+  if (clean !== undefined) {
+    await env.DB.prepare(
+      "INSERT INTO settings (key, value) VALUES ('quick_comments', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ).bind(JSON.stringify(clean)).run();
+  }
+  return json({ quick_comments: await quickComments(env), channels: await channelList(env) });
 }
 
 async function judge(request, env) {
@@ -236,13 +348,19 @@ async function judge(request, env) {
   if (!Array.isArray(tags) || tags.length > MAX_QUICK || tags.some((t) => typeof t !== "string" || !t || t.length > MAX_QUICK_LEN)) {
     throw new HttpError(400, "tags must be a list of quick-comment texts");
   }
+  const postable = body.verdict === "funny_postable";
+  if (!postable && body.channels !== undefined) throw new HttpError(400, "channels only apply to a ↗ verdict");
+  const channels = postable ? await pickChannels(env, body.channels) : [];
   if (!(await env.DB.prepare("SELECT 1 FROM items WHERE id = ?").bind(body.item_id).first())) throw new HttpError(404, "unknown item");
   const judgedAt = new Date().toISOString();
-  await env.DB.prepare(
-    `INSERT INTO judgments (item_id, verdict, tags, comment, judged_at) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(item_id) DO UPDATE SET verdict = excluded.verdict, tags = excluded.tags, comment = excluded.comment, judged_at = excluded.judged_at`,
-  ).bind(body.item_id, body.verdict, JSON.stringify(tags), comment, judgedAt).run();
-  return json({ item_id: body.item_id, verdict: body.verdict, tags, comment, judged_at: judgedAt });
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO judgments (item_id, verdict, tags, comment, judged_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(item_id) DO UPDATE SET verdict = excluded.verdict, tags = excluded.tags, comment = excluded.comment, judged_at = excluded.judged_at`,
+    ).bind(body.item_id, body.verdict, JSON.stringify(tags), comment, judgedAt),
+    ...(postable ? channelStatements(env, body.item_id, channels) : []),
+  ]);
+  return json({ item_id: body.item_id, verdict: body.verdict, tags, comment, channels, judged_at: judgedAt });
 }
 
 async function image(env, id) {

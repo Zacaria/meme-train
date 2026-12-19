@@ -19,9 +19,10 @@ export const UI_HTML = `<!doctype html>
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
   .chip { padding:7px 11px; border-radius:999px; font-size:13px; box-shadow:none; font-weight:500; }
   .chip[aria-pressed="true"] { background:var(--ink); color:var(--paper); }
-  #settings, #requests { position:fixed; inset:0; z-index:10; background:var(--paper); padding: calc(16px + env(safe-area-inset-top)) 16px 16px; display:flex; flex-direction:column; gap:10px; }
+  #settings, #requests { position:fixed; inset:0; z-index:10; overflow-y:auto; background:var(--paper); padding: calc(16px + env(safe-area-inset-top)) 16px 16px; display:flex; flex-direction:column; gap:10px; }
   #settings[hidden], #requests[hidden] { display:none; }
   #settings textarea, #requests textarea { height:160px; margin:0; flex:none; }
+  #settings #quick { height:110px; }
   #settings p, #requests p { margin:0; color:var(--muted); font-size:14px; }
   #settings .row, #requests .row { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   #request-list { overflow-y:auto; min-height:0; }
@@ -65,13 +66,25 @@ export const UI_HTML = `<!doctype html>
   .row-item .t { font-weight:700; }
   .row-item .c { color:var(--muted); font-size:13px; }
   .row-item .tags { font-size:12px; color:var(--post); }
-  .row-item button { align-self:flex-start; margin-top:auto; padding:6px 10px; font-size:13px; }
+  .row-item .btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:auto; }
+  .row-item button { padding:6px 10px; font-size:13px; }
+  .row-item .chans { font-size:12px; color:var(--ink); font-weight:600; }
+  #chanbar { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-bottom:8px; font-size:13px; color:var(--muted); }
+  #chanbar[hidden], #filter[hidden] { display:none; }
+  #chanbar .chip, #filter .chip { margin:0; }
+  #filter { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+  #chan-rows { display:flex; flex-direction:column; gap:6px; }
+  .chan-row { display:grid; grid-template-columns:1fr auto; gap:6px; }
+  .chan-row input { font:inherit; padding:8px 10px; border:1.5px solid var(--ink); border-radius:10px; background:#fffdf8; min-width:0; }
+  .chan-row button { padding:6px 12px; }
 </style>
 </head>
 <body>
 <header><b>meme-train</b><div class="right"><span id="progress"></span><button id="new-batch">Nouveau batch</button><button id="gear" aria-label="Réglages">⚙</button></div></header>
 <div id="tabs"><button id="tab-swipe" aria-pressed="true">Swiper</button><button id="tab-post" aria-pressed="false">À poster (<span id="postn">0</span>)</button></div>
+<div id="filter" hidden></div>
 <div id="list" hidden></div>
+<div id="chanbar" hidden></div>
 <div id="stage"></div>
 <div class="controls" id="controls" hidden>
   <div class="chips" id="chips"></div>
@@ -87,6 +100,9 @@ export const UI_HTML = `<!doctype html>
   <b>Réglages</b>
   <p>Commentaires types proposés pendant le swipe, un par ligne (6 au plus).</p>
   <textarea id="quick" maxlength="600"></textarea>
+  <p>Canaux proposés après un ↗ (8 au plus).</p>
+  <div id="chan-rows"></div>
+  <button id="chan-add" type="button">+ Ajouter un canal</button>
   <div class="row"><button id="cancel">Annuler</button><button id="save">Enregistrer</button></div>
 </div>
 <div id="requests" hidden>
@@ -107,6 +123,9 @@ const list = document.getElementById("list");
 const postn = document.getElementById("postn");
 let postCount = 0, view = "swipe";
 let total = 0, done = 0, queue = [], busy = false, quick = [], picked = new Set();
+let channels = [], filter = null, last = null;
+const chanBar = document.getElementById("chanbar");
+const filterBar = document.getElementById("filter");
 
 async function load() {
   const res = await fetch("/me/queue", { credentials: "same-origin" });
@@ -114,6 +133,7 @@ async function load() {
   const data = await res.json();
   queue = data.items; total = queue.length; done = 0;
   setQuick(data.quick_comments);
+  channels = data.channels;
   setPostCount(data.to_post_count);
   render();
 }
@@ -125,35 +145,82 @@ async function showView(v) {
   document.getElementById("tab-swipe").setAttribute("aria-pressed", String(v === "swipe"));
   document.getElementById("tab-post").setAttribute("aria-pressed", String(v === "post"));
   list.hidden = v !== "post";
+  filterBar.hidden = v !== "post";
+  chanBar.hidden = v !== "swipe" || !last;
   stage.hidden = v !== "swipe";
   controls.hidden = v !== "swipe" || !queue.length;
   err.textContent = "";
   if (v === "post") await loadPost();
 }
 
+function drawFilter() {
+  filterBar.innerHTML = "";
+  for (const c of [{ id: null, name: "Tous" }, ...channels]) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button"; b.textContent = c.name;
+    b.setAttribute("aria-pressed", String(filter === c.id));
+    b.onclick = () => { filter = c.id; drawFilter(); loadPost(); };
+    filterBar.appendChild(b);
+  }
+}
+
+function chanName(id) { return (channels.find((c) => c.id === id) || { name: id }).name; }
+
 async function loadPost() {
-  const res = await fetch("/me/to-post", { credentials: "same-origin" });
-  if (!res.ok) { err.textContent = "Chargement impossible (" + res.status + ")."; return; }
+  if (filter !== null && !channels.some((c) => c.id === filter)) filter = null;
+  drawFilter();
+  const res = await fetch("/me/to-post" + (filter ? "?channel=" + encodeURIComponent(filter) : ""), { credentials: "same-origin" });
+  if (!res.ok) { err.textContent = "Chargement impossible (" + res.status + ").";  return; }
   const items = (await res.json()).items;
-  setPostCount(items.length);
+  if (filter === null) setPostCount(items.length);
   list.innerHTML = "";
-  if (!items.length) { const p = document.createElement("p"); p.textContent = "Rien à poster pour l'instant. Les memes ↗ arrivent ici."; list.appendChild(p); return; }
+  if (!items.length) { const p = document.createElement("p"); p.textContent = filter ? "Rien à poster sur " + chanName(filter) + " pour l'instant." : "Rien à poster pour l'instant. Les memes ↗ arrivent ici."; list.appendChild(p); return; }
   for (const it of items) {
     const el = document.createElement("div"); el.className = "row-item";
-    el.innerHTML = '<img alt=""><div class="body"><div class="t"></div><div class="c"></div><div class="tags"></div><button type="button">Retirer</button></div>';
+    el.innerHTML = '<img alt=""><div class="body"><div class="t"></div><div class="c"></div><div class="chans"></div><div class="tags"></div><div class="btns"></div></div>';
     el.querySelector("img").src = it.image_url;
     el.querySelector(".t").textContent = it.title || "(sans titre)";
     el.querySelector(".c").textContent = [it.caption, it.comment].filter(Boolean).join(" · ");
+    el.querySelector(".chans").textContent = "À poster : " + it.channels.map(chanName).join(" · ");
     el.querySelector(".tags").textContent = it.tags.join(" · ");
-    el.querySelector("button").onclick = async () => {
-      const r = await fetch("/me/to-post/" + it.item_id + "/used", { method: "POST", credentials: "same-origin" });
-      if (!r.ok) { err.textContent = "Pas retiré (" + r.status + ")."; return; }
-      el.remove(); setPostCount(postCount - 1);
-      if (!list.querySelector(".row-item")) loadPost();
-    };
+    for (const ch of it.channels) {
+      const b = document.createElement("button"); b.type = "button"; b.textContent = "Retirer " + chanName(ch);
+      b.onclick = async () => {
+        const r = await fetch("/me/to-post/" + it.item_id + "/used", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel: ch }) });
+        if (!r.ok) { err.textContent = "Pas retiré (" + r.status + ")."; return; }
+        err.textContent = ""; loadPost();
+      };
+      el.querySelector(".btns").appendChild(b);
+    }
     list.appendChild(el);
   }
 }
+
+// After a ↗ the meme targets every channel; the pills below let Zacaria drop some (one must stay).
+function drawChanBar() {
+  chanBar.innerHTML = "";
+  chanBar.hidden = !last || view !== "swipe";
+  if (!last) return;
+  const label = document.createElement("span"); label.textContent = "↗ à poster sur :"; chanBar.appendChild(label);
+  for (const c of channels) {
+    const b = document.createElement("button");
+    b.className = "chip"; b.type = "button"; b.textContent = c.name; b.dataset.channel = c.id;
+    b.setAttribute("aria-pressed", String(last.channels.includes(c.id)));
+    chanBar.appendChild(b);
+  }
+}
+
+chanBar.addEventListener("click", async (e) => {
+  const b = e.target.closest("button[data-channel]");
+  if (!b || !last) return;
+  const id = b.dataset.channel, has = last.channels.includes(id);
+  const next = has ? last.channels.filter((c) => c !== id) : channels.map((c) => c.id).filter((c) => c === id || last.channels.includes(c));
+  if (!next.length) { err.textContent = "Garde au moins un canal, ou change de verdict."; return; }
+  err.textContent = "";
+  const res = await fetch("/me/judgments/" + last.item_id + "/channels", { method: "PUT", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ channels: next }) });
+  if (!res.ok) { err.textContent = "Canaux non enregistrés (" + res.status + ")."; return; }
+  last.channels = (await res.json()).channels; drawChanBar();
+});
 
 document.getElementById("tab-swipe").onclick = () => showView("swipe");
 document.getElementById("tab-post").onclick = () => showView("post");
@@ -233,7 +300,9 @@ async function decide(verdict, dx, dy) {
     const res = await fetch("/me/judgments", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" },
       body: JSON.stringify({ item_id: item.id, verdict, tags: [...picked], comment: comment.value.trim() }) });
     if (!res.ok) throw new Error(String(res.status));
-    if (verdict === "funny_postable") setPostCount(postCount + 1);
+    const saved = await res.json();
+    if (verdict === "funny_postable") { setPostCount(postCount + 1); last = { item_id: item.id, channels: saved.channels }; } else last = null;
+    drawChanBar();
     queue.shift(); done++; comment.value = ""; picked.clear(); drawChips();
     setTimeout(() => { busy = false; render(); }, 250);
   } catch (e) {
@@ -300,14 +369,32 @@ document.getElementById("request-send").onclick = async (e) => {
 
 const settings = document.getElementById("settings");
 const quickInput = document.getElementById("quick");
-document.getElementById("gear").onclick = () => { quickInput.value = quick.join("\\n"); settings.hidden = false; };
+const chanRows = document.getElementById("chan-rows");
+function chanRow(c) {
+  const row = document.createElement("div"); row.className = "chan-row"; row.dataset.id = c.id || "";
+  const input = document.createElement("input"); input.value = c.name; input.maxLength = 30; input.placeholder = "Nom du canal";
+  const del = document.createElement("button"); del.type = "button"; del.textContent = "Retirer";
+  del.onclick = () => row.remove();
+  row.append(input, del); chanRows.appendChild(row);
+}
+document.getElementById("chan-add").onclick = () => { if (chanRows.children.length < 8) chanRow({ id: "", name: "" }); };
+document.getElementById("gear").onclick = () => {
+  quickInput.value = quick.join(String.fromCharCode(10));
+  chanRows.innerHTML = ""; channels.forEach(chanRow);
+  settings.hidden = false;
+};
 document.getElementById("cancel").onclick = () => { settings.hidden = true; };
 document.getElementById("save").onclick = async () => {
-  const list = quickInput.value.split("\\n").map((t) => t.trim()).filter(Boolean).slice(0, 6);
-  const res = await fetch("/me/settings", { method: "PUT", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ quick_comments: list }) });
-  if (!res.ok) { err.textContent = "Réglages non enregistrés (" + res.status + ")."; return; }
-  setQuick((await res.json()).quick_comments);
+  const list = quickInput.value.split(String.fromCharCode(10)).map((t) => t.trim()).filter(Boolean).slice(0, 6);
+  const chans = [...chanRows.children].map((r) => ({ id: r.dataset.id || undefined, name: r.querySelector("input").value.trim() })).filter((c) => c.name);
+  const res = await fetch("/me/settings", { method: "PUT", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ quick_comments: list, channels: chans }) });
+  if (!res.ok) { err.textContent = res.status === 400 ? "Réglages non enregistrés : garde 1 à 8 canaux nommés." : "Réglages non enregistrés (" + res.status + ")."; return; }
+  const saved = await res.json();
+  setQuick(saved.quick_comments); channels = saved.channels;
+  if (last) { last.channels = last.channels.filter((c) => channels.some((k) => k.id === c)); if (!last.channels.length) last = null; }
+  drawChanBar();
   settings.hidden = true;
+  if (view === "post") loadPost();
 };
 load();
 </script>

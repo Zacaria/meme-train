@@ -13,7 +13,7 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés (bouton Retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
 
 ## API pour Comm & X
@@ -60,18 +60,20 @@ CF-Access-Client-Secret: <client secret>
       "verdict": "funny_postable",
       "tags": ["Trop 9GAG pour LinkedIn"],
       "comment": "texte libre, ou vide",
+      "channels": ["linkedin", "x"],
       "judged_at": "2026-12-20T08:12:45.120Z"
     }
   ]
 }
 ```
 
+- `channels` : pour un meme ↗, les canaux visés (ids, ordre des réglages), y compris ceux déjà utilisés ; `[]` pour les autres verdicts. Changer les canaux d'un meme remet son `judged_at` à jour, il remonte donc dans la relecture.
 - `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, drôle et il le posterait sur LinkedIn).
 - `tags` : commentaires types cliqués ; `comment` : texte libre. Un meme rejugé remonte avec son nouveau `judged_at`.
 
-### `GET /api/to-post` — les memes à poster
+### `GET /api/to-post[?channel=<id>]` — les memes à poster
 
-Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqués utilisés, du plus ancien au plus récent jugement.
+Memes dont le verdict actuel est `funny_postable` et qui ont encore au moins un canal non utilisé, du plus ancien au plus récent jugement. `?channel=x` ne garde que ceux encore à poster sur ce canal (`400` si le canal n'existe pas ou plus).
 
 ```json
 {
@@ -84,6 +86,7 @@ Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqué
       "caption": "Template Drake, angle dev lead",
       "tags": ["Déjà vu"],
       "comment": "texte libre, ou vide",
+      "channels": ["linkedin", "x"],
       "judged_at": "2026-12-20T08:12:45.120Z",
       "image_url": "https://meme-train.havesomecode.io/api/img/22b456b4-…",
       "source_url": "https://i.imgflip.com/xxxx.jpg"
@@ -92,11 +95,12 @@ Memes dont le verdict actuel est `funny_postable` et qui n'ont pas été marqué
 }
 ```
 
+- `channels` : les canaux sur lesquels il reste à poster ce meme (filtre `?channel=` ou non : toujours la liste complète des canaux restants). Les ids sont les slugs des canaux, `linkedin` et `x` au départ.
 - `image_url` sert la copie R2 (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
 
 ### `POST /api/to-post/<item_id>/used` — marquer un meme utilisé
 
-À appeler quand le meme est dans un brouillon de post : il sort de la liste. `200` : `{ "item_id", "used": true }` ; `404` si ce meme n'est pas ↗. Rejuger le meme en ↗ ne le remet pas dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque).
+À appeler quand le meme est dans un brouillon de post pour un canal : corps `{ "channel": "x" }`. Le meme sort de la liste de ce canal et reste à poster sur les autres. Sans corps, tous les canaux du meme sont marqués. `200` : `{ "item_id", "channel": "x" | null, "used": true }` (idempotent) ; `404` si ce meme n'est pas ↗ ou ne vise pas ce canal ; `400` si `channel` n'est pas une chaîne. Rejuger le meme en ↗ ne remet pas un canal utilisé dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque, par canal).
 
 ### `DELETE /api/batches/<batch_id>` — retirer un lot
 
@@ -112,6 +116,10 @@ Supprime le lot, ses images R2 et ses jugements, sans modifier l'état de sa dem
 
 Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et l'en-tête `X-Meme-Train-Signature: sha256=<HMAC-SHA256 hex minuscule>`. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
 
+### Canaux (UI, derrière Access)
+
+Les canaux sont une donnée D1 (`channels`), `linkedin` et `x` au départ. `GET /me/settings` les renvoie (`channels: [{ id, name }]`) ; `PUT /me/settings` accepte `{ quick_comments?, channels? }`, `channels` étant la liste complète dans l'ordre voulu (1 à 8, nom de 30 caractères au plus) : un `id` connu renomme le canal, un nom sans `id` en crée un (id = slug du nom), un canal absent de la liste est retiré avec ses marques. `POST /me/judgments` accepte `channels` (ids) pour un ↗, tous les canaux par défaut ; `PUT /me/judgments/<item_id>/channels` change les canaux d'un meme ↗ (au moins un).
+
 ### Exemple
 
 ```sh
@@ -123,7 +131,7 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
 
 ```sh
 npm install
-npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → suppression)
+npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression)
 npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
 npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
 ```
@@ -144,4 +152,5 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 10. Pendant le swipe : 3 commentaires types cliquables + texte libre optionnel (Zacaria, 19 déc. 2026). Par défaut « Trop 9GAG pour LinkedIn », « Déjà vu », « Pas compris », modifiables dans les réglages de l'UI (choix de l'agent).
 11. Un meme ↗ entre dans une liste « à poster » dans meme-train ; Comm & X la reprend pour préparer les posts LinkedIn, Zacaria publie lui-même (Zacaria, 19 déc. 2026).
 12. Un meme ↗ vise une ou plusieurs plateformes : après le swipe, des pastilles LinkedIn et X apparaissent, cochées par défaut ; un toucher en retire une. La liste des canaux est une donnée modifiable dans les réglages, pour en ajouter d'autres plus tard (Zacaria, 19 déc. 2026).
-12. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
+13. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
+14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
