@@ -21,5 +21,7 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 6. Génération des memes avec Memelord (MCP `https://www.memelord.com/api/mcp`) ou Imgflip (`caption_image`, gratuit ; le filigrane ne gêne pas) (Zacaria, 19 déc. 2026).
 7. C'est Comm & X qui génère les 10 memes du jour et les pousse par l'API ; Hermes construit et héberge meme-train (Zacaria, 19 déc. 2026).
 8. Comm & X envoie l'URL de l'image ; le Worker la copie dans R2 à la réception, car Imgflip supprime les images peu vues (choix de l'agent).
+9. Les lots non swipés s'empilent ; Zacaria les reprend dans l'ordre (Zacaria, 19 déc. 2026).
+10. Pendant le swipe : 3 commentaires types cliquables + texte libre optionnel (Zacaria, 19 déc. 2026). Par défaut « Trop 9GAG pour LinkedIn », « Déjà vu », « Pas compris », modifiables dans les réglages de l'UI (choix de l'agent).
 
 Les points encore ouverts sont tranchés avec Zacaria (grill) avant la première carte de développement.
