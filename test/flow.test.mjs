@@ -20,7 +20,7 @@ before(async () => {
   hook = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
-    received.push({ body: Buffer.concat(chunks).toString(), signature: req.headers['x-meme-train-signature'] });
+    received.push({ body: Buffer.concat(chunks).toString(), signature: req.headers['x-meme-train-signature'], hubSignature: req.headers['x-hub-signature-256'] });
     res.writeHead(hookStatus).end();
   });
   await new Promise((resolve) => hook.listen(0, '127.0.0.1', resolve));
@@ -60,7 +60,9 @@ test("request flow and signed webhook", async () => {
   assert.equal(request.webhook, 'sent');
   const body = JSON.stringify({ request_id: request.request_id, theme: request.theme, requested_at: request.requested_at });
   assert.equal(received.at(-1).body, body);
-  assert.equal(received.at(-1).signature, 'sha256=' + createHmac('sha256', 'test-secret').update(body).digest('hex'));
+  const expected = 'sha256=' + createHmac('sha256', 'test-secret').update(body).digest('hex');
+  assert.equal(received.at(-1).signature, expected);
+  assert.equal(received.at(-1).hubSignature, expected);
   assert.ok((await (await fetch(BASE + '/api/batch-requests?status=pending')).json()).requests.some(r => r.request_id === request.request_id));
   const made = await post('/api/batches', { date, request_id: request.request_id, items });
   assert.equal(made.status, 201);

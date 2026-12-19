@@ -142,7 +142,7 @@ async function createBatchRequest(request, env) {
       const key = await crypto.subtle.importKey("raw", encoder.encode(env.BATCH_REQUEST_WEBHOOK_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
       const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(payload));
       const hex = Array.from(new Uint8Array(signature), b => b.toString(16).padStart(2, "0")).join("");
-      const response = await fetch(env.BATCH_REQUEST_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json", "X-Meme-Train-Signature": `sha256=${hex}` }, body: payload, signal: AbortSignal.timeout(5000) });
+      const response = await fetch(env.BATCH_REQUEST_WEBHOOK_URL, { method: "POST", headers: { "content-type": "application/json", "X-Meme-Train-Signature": `sha256=${hex}`, "X-Hub-Signature-256": `sha256=${hex}` }, body: payload, signal: AbortSignal.timeout(5000) });
       webhook = response.ok ? "sent" : "failed";
       if (!response.ok) console.error("batch request webhook failed", response.status);
     } catch (error) {
