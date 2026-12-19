@@ -98,6 +98,14 @@ Memes dont le verdict actuel est `funny_postable` et qui ont encore au moins un 
 - `channels` : les canaux sur lesquels il reste à poster ce meme (filtre `?channel=` ou non : toujours la liste complète des canaux restants). Les ids sont les slugs des canaux, `linkedin` et `x` au départ.
 - `image_url` sert la copie R2 (avec le même jeton de service) ; `source_url` est l'URL d'origine, qu'Imgflip peut supprimer.
 
+### Brouillons Buffer par canal
+
+Les brouillons sont propres à chaque paire (meme, canal), avec un texte distinct possible par canal. Comm & X dépose le texte ; Hermes crée le brouillon dans Buffer, sans jamais le programmer ni le publier.
+
+- `POST /api/to-post/<item_id>/draft` : corps JSON `{ "channel": "linkedin", "text": "texte du post" }`. `200` : `{ "item_id", "channel", "state": "pending_buffer", "draft_at" }`. Le texte est conservé tel quel ; un nouvel envoi en `pending_buffer` le remplace. `400` pour un JSON invalide, un canal vide ou un texte vide après retrait des espaces ; `404` si le meme n'est pas ↗ ou ne vise pas ce canal ; `409` si le brouillon est déjà `in_buffer`.
+- `GET /api/to-post/drafts[?state=pending_buffer|in_buffer]` : sans filtre, tous les brouillons des memes actuellement ↗, triés par `draft_at` puis `item_id`. `200` : `{ "drafts": [{ "item_id", "channel", "state", "text", "draft_at", "date", "batch_id", "title", "caption", "image_url", "source_url" }] }`. `image_url` est la copie R2 servie par `/api/img/<item_id>`, `source_url` l'URL d'origine. `400` si `state` est invalide.
+- `POST /api/to-post/<item_id>/in-buffer` : corps JSON `{ "channel": "linkedin" }`. Après création du brouillon Buffer par Hermes, passe de `pending_buffer` à `in_buffer`. `200` : `{ "item_id", "channel", "state": "in_buffer" }` (idempotent) ; `400` si le corps ou le canal est invalide ; `404` si le meme n'est pas ↗ ou si ce canal n'a pas de brouillon.
+
 ### `POST /api/to-post/<item_id>/used` — marquer un meme utilisé
 
 À appeler quand le meme est dans un brouillon de post pour un canal : corps `{ "channel": "x" }`. Le meme sort de la liste de ce canal et reste à poster sur les autres. Sans corps, tous les canaux du meme sont marqués. `200` : `{ "item_id", "channel": "x" | null, "used": true }` (idempotent) ; `404` si ce meme n'est pas ↗ ou ne vise pas ce canal ; `400` si `channel` n'est pas une chaîne. Rejuger le meme en ↗ ne remet pas un canal utilisé dans la liste. Zacaria peut aussi le retirer à la main dans l'onglet « À poster » de l'UI (même marque, par canal).

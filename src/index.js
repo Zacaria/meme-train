@@ -35,6 +35,11 @@ async function route(request, env, url) {
   if (pathname === "/api/batch-requests" && m === "GET") return listBatchRequests(env, url);
   if (pathname === "/api/feedback" && m === "GET") return listFeedback(env, url);
   if (pathname === "/api/to-post" && m === "GET") return toPost(env, url, true);
+  if (pathname === "/api/to-post/drafts" && m === "GET") return listDrafts(env, url);
+  const draftApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/draft$/);
+  if (draftApi && m === "POST") return saveDraft(request, env, draftApi[1]);
+  const bufferApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/in-buffer$/);
+  if (bufferApi && m === "POST") return markInBuffer(request, env, bufferApi[1]);
   const usedApi = pathname.match(/^\/api\/to-post\/([\w-]+)\/used$/);
   if (usedApi && m === "POST") return markUsed(request, env, usedApi[1]);
   const imgApi = pathname.match(/^\/api\/img\/([\w-]+)$/);
@@ -221,6 +226,60 @@ async function toPost(env, url, forApi) {
     byItem.get(r.item_id).channels.push(ch);
   }
   return json({ items: [...byItem.values()].filter((it) => channel === null || it.channels.includes(channel)) });
+}
+
+function draftChannel(body) {
+  if (typeof body?.channel !== "string" || !body.channel.trim()) throw new HttpError(400, "channel must be a non-empty string");
+  return body.channel;
+}
+
+async function saveDraft(request, env, id) {
+  const body = await readJson(request);
+  const channel = draftChannel(body);
+  if (typeof body.text !== "string" || !body.text.trim()) throw new HttpError(400, "text must be a non-empty string");
+  const draftAt = new Date().toISOString();
+  const row = await env.DB.prepare(
+    `UPDATE judgment_channels SET draft_text = ?, draft_state = 'pending_buffer', draft_at = ?
+     WHERE item_id = ? AND channel = ? AND (draft_state IS NULL OR draft_state = 'pending_buffer')
+       AND item_id IN (SELECT item_id FROM judgments WHERE verdict = 'funny_postable')
+     RETURNING draft_at`,
+  ).bind(body.text, draftAt, id, channel).first();
+  if (!row) {
+    const existing = await env.DB.prepare(
+      `SELECT jc.draft_state FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id
+       WHERE jc.item_id = ? AND jc.channel = ? AND j.verdict = 'funny_postable'`,
+    ).bind(id, channel).first();
+    if (existing?.draft_state === "in_buffer") throw new HttpError(409, "draft already in Buffer");
+    throw new HttpError(404, "no ↗ meme with this id for this channel");
+  }
+  return json({ item_id: id, channel, state: "pending_buffer", draft_at: row.draft_at });
+}
+
+async function listDrafts(env, url) {
+  const state = url.searchParams.get("state");
+  if (state !== null && !["pending_buffer", "in_buffer"].includes(state)) throw new HttpError(400, "invalid state");
+  const statement = env.DB.prepare(
+    `SELECT i.id AS item_id, jc.channel, jc.draft_state AS state, jc.draft_text AS text, jc.draft_at,
+            b.date, b.id AS batch_id, i.title, i.caption, i.source_url
+     FROM judgment_channels jc JOIN judgments j ON j.item_id = jc.item_id
+     JOIN items i ON i.id = jc.item_id JOIN batches b ON b.id = i.batch_id
+     WHERE j.verdict = 'funny_postable' AND jc.draft_state IS NOT NULL AND (? IS NULL OR jc.draft_state = ?)
+     ORDER BY jc.draft_at, i.id`,
+  );
+  const { results } = await statement.bind(state, state).all();
+  return json({ drafts: results.map((r) => ({ ...r, image_url: `https://${HOST}/api/img/${r.item_id}` })) });
+}
+
+async function markInBuffer(request, env, id) {
+  const channel = draftChannel(await readJson(request));
+  const row = await env.DB.prepare(
+    `UPDATE judgment_channels SET draft_state = 'in_buffer'
+     WHERE item_id = ? AND channel = ? AND draft_state IN ('pending_buffer', 'in_buffer')
+       AND item_id IN (SELECT item_id FROM judgments WHERE verdict = 'funny_postable')
+     RETURNING item_id`,
+  ).bind(id, channel).first();
+  if (!row) throw new HttpError(404, "no ↗ draft with this id for this channel");
+  return json({ item_id: id, channel, state: "in_buffer" });
 }
 
 // Body {channel} marks that channel used; no body marks every channel of the meme.
