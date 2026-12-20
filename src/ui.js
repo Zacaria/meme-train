@@ -117,9 +117,9 @@ export const UI_HTML = `<!doctype html>
   <div class="chips" id="chips"></div>
   <textarea id="comment" placeholder="Commentaire (optionnel)" maxlength="2000"></textarea>
   <div class="actions">
-    <button class="nope" data-v="nope">← Nope</button>
-    <button class="funny" data-v="funny">Drôle →</button>
-    <button class="post" data-v="funny_postable">↗ Je le posterais</button>
+    <button class="nope" data-v="nope">← Ça ne marche pas</button>
+    <button class="funny" data-v="funny">Ça marche →</button>
+    <button class="post" data-v="funny_postable">↗ Ça marche, je le posterais</button>
   </div>
 </div>
 <div id="err"></div>
@@ -377,7 +377,7 @@ function cardEl(item, back) {
   const el = document.createElement("div");
   el.className = "card" + (back ? " back" : "");
   el.innerHTML = '<img alt=""><div class="txt"><div class="t"></div><div class="c"></div></div>' +
-    '<div class="stamp nope">Nope</div><div class="stamp funny">Drôle</div><div class="stamp post">Je le posterais</div>';
+    '<div class="stamp nope">Non</div><div class="stamp funny">Ça marche</div><div class="stamp post">Je le posterais</div>';
   el.querySelector("img").src = "/img/" + item.id;
   el.querySelector("img").alt = item.title || "meme";
   el.querySelector(".t").textContent = item.title;

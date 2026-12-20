@@ -6,14 +6,14 @@ Boucle d'entraînement pour que les agents (Comm & X, Hermes) apprennent à prod
 
 1. Comm & X lit les likes et bookmarks 9GAG de Zacaria et tient à jour un skill « humour / memes » partagé sur Bagaj (`https://bagaj.io/mcp`).
 2. Chaque jour, Comm & X pousse un batch de 10 memes dans meme-train.
-3. Zacaria les swipe (like / nope) dans une UI façon Tinder, avec un commentaire optionnel.
+3. Zacaria les swipe (ça marche / ça ne marche pas) dans une UI façon Tinder, avec un commentaire optionnel.
 4. Comm & X relit les jugements et commentaires pour améliorer le skill Bagaj.
 
 Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← nope, → drôle, coin ↗ drôle + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes. L'onglet « Posts (n) » montre les posts du copywriter avec leur visuel (voir « Posts et visuels ») ; le bouton de retour du widget havesome-feedback, en bas de page, sert à signaler un bug ou demander une amélioration.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← ça ne marche pas, → ça marche, coin ↗ ça marche + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes. L'onglet « Posts (n) » montre les posts du copywriter avec leur visuel (voir « Posts et visuels ») ; le bouton de retour du widget havesome-feedback, en bas de page, sert à signaler un bug ou demander une amélioration.
 - Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images et les visuels (`visuals/<id>.png`).
 - Page : CSP stricte, seules origines tierces `https://havesome-feedback.havesomecode.io` (script et formulaire du widget, projet `meme-train` dans sa table `projects`) et `https://challenges.cloudflare.com` (Turnstile du formulaire). Les scripts de la page portent un nonce tiré à chaque réponse.
 
@@ -69,7 +69,7 @@ CF-Access-Client-Secret: <client secret>
 ```
 
 - `channels` : pour un meme ↗, les canaux visés (ids, ordre des réglages), y compris ceux déjà utilisés ; `[]` pour les autres verdicts. Changer les canaux d'un meme remet son `judged_at` à jour, il remonte donc dans la relecture.
-- `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, drôle et il le posterait sur LinkedIn).
+- `verdict` : `nope` (←), `funny` (→), `funny_postable` (↗, ça marche et il le posterait). Les valeurs gardent leur nom historique : `funny` veut dire « ça marche » (l'idée passe, l'image accroche), drôle ou non (décision 16).
 - `tags` : commentaires types cliqués ; `comment` : texte libre. Un meme rejugé remonte avec son nouveau `judged_at`.
 
 ### `GET /api/to-post[?channel=<id>]` — les memes à poster
@@ -127,7 +127,7 @@ Supprime le lot, ses images R2 et ses jugements, sans modifier l'état de sa dem
 
 ### Webhook
 
-Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et l'en-tête `X-Meme-Train-Signature: sha256=<HMAC-SHA256 hex minuscule>`. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
+Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et deux en-têtes de même valeur : `X-Hub-Signature-256: sha256=<HMAC-SHA256 hex minuscule>` (celui que lit Comm & X) et `X-Meme-Train-Signature`, identique, gardé pour les autres consommateurs. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
 
 ### Canaux (UI, derrière Access)
 
@@ -175,6 +175,16 @@ Format LinkedIn 4:5 : [comparatif](docs/visuals/compare-4x5.png).
 
 `scripts/pending_card.py` (sans LLM) tourne sur la VM Hermes toutes les 15 min (`meme-train-pending.timer`, unités dans `scripts/systemd/`). Il lit `GET /api/pending` avec le jeton de service (`~/.config/meme-train/comm-x-service-token.env`) et tient une seule carte bloquée sur le board `personal-projects` (projet `meme-train`), donc dans « À toi » de Pilotage : `count > 0` sans carte ouverte → création « Swiper les N memes qui t'attendent dans meme-train » ; nombre changé → titre mis à jour ; `count = 0` → carte terminée (`complete --force`, jamais `unblock`). L'id de la carte ouverte est dans `~/.local/state/meme-train/pending-card.json`. `python3 scripts/pending_card.py --dry-run` affiche l'action sans rien écrire.
 
+## Textes Comm & X → Notion → Buffer
+
+Décision 14. Le job cron Hermes `meme-train : textes Comm & X → Notion → brouillon Buffer` (profil `default`, toutes les 15 min) lance `scripts/route_drafts.py prepare` comme moniteur ; l'agent ne se réveille que si la liste change.
+
+1. `prepare` lit `GET /api/to-post/drafts?state=pending_buffer`. Pour chaque texte : une page dans la base Notion « Editorial ideas » (Stage Draft, Channels, texte, lien image `/img/<item_id>`), relue après création ; l'image R2 est copiée dans `~/.local/state/meme-train/img/`. Une ligne JSON par texte encore sans brouillon Buffer.
+2. L'agent crée le brouillon Buffer (canal LinkedIn ou X, tag `meme-train`, `saveToDraft`, daté au premier jour ouvré à J+8 à l'heure habituelle du canal) et attache l'image dans l'éditeur Buffer (l'upload MCP n'aboutit pas).
+3. `route_drafts.py done <item_id> <channel> <buffer_post_id>` enregistre le lien Notion ↔ Buffer dans `~/.local/state/meme-train/route-drafts.json` puis appelle `POST /api/to-post/<item_id>/in-buffer`.
+
+Rien n'est programmé ici : Zacaria valide dans Pilotage (« À valider »), puis le job J-7 habituel programme. Le script ne touche pas `~/.hermes/cron/buffer_notes_state.json`. `python3 scripts/route_drafts.py demo` lance l'auto-test.
+
 ## Développer
 
 ```sh
@@ -201,8 +211,11 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 11. Un meme ↗ entre dans une liste « à poster » dans meme-train ; Comm & X la reprend pour préparer les posts LinkedIn, Zacaria publie lui-même (Zacaria, 19 déc. 2026).
 12. Un meme ↗ vise une ou plusieurs plateformes : après le swipe, des pastilles LinkedIn et X apparaissent, cochées par défaut ; un toucher en retire une. La liste des canaux est une donnée modifiable dans les réglages, pour en ajouter d'autres plus tard (Zacaria, 19 déc. 2026).
 13. Le nombre de memes qui attendent Zacaria apparaît dans une carte Kanban dédiée (dans sa liste « À toi », donc dans Pilotage), pas par Discord ni notification (Zacaria, 19 déc. 2026). Une seule carte ouverte à la fois, titre mis à jour avec le nombre, fermée toute seule quand il ne reste rien ; synchro toutes les 15 min depuis la VM, sans LLM (choix de l'agent).
-14. Un post tiré d'un meme ↗ arrive en brouillon Buffer (image + texte, sur le canal visé) et Zacaria le valide dans Pilotage, onglet « À valider » ; la programmation suit le circuit J-7 existant. Rien n'est publié ni programmé sans sa validation (Zacaria, 19 déc. 2026).
+14. Un post tiré d'un meme ↗ suit le chemin normal des communications : le texte de Comm & X (déposé dans meme-train) entre dans la base Notion « Editorial ideas » (Stage Draft, canal, image), puis devient un brouillon Buffer, validé dans Pilotage, et le job habituel le programme à J-7. Rien n'est publié ni programmé sans sa validation (Zacaria, 19 déc. 2026 : « on passe par Notion pour toutes les communications, puis par le scheduler habituel »).
 15. Rythme : 2 à 3 posts memes par semaine. Un meme n'est pas forcément drôle : il porte une idée par une image connue et accroche le regard pour que le lecteur lise le post en entier (Zacaria, 19 déc. 2026). Comm & X juge donc un meme sur l'idée qu'il porte et l'accroche, pas seulement sur l'humour.
+16. → veut dire « ça marche » : l'idée passe et l'image accroche, drôle ou non ; ← « ça ne marche pas » ; ↗ « ça marche, je le posterais ». Seuls les libellés changent ; les valeurs d'API `nope | funny | funny_postable` restent pour ne pas casser Comm & X (Zacaria, 19 déc. 2026 ; noms d'API gardés : choix de l'agent).
+17. Jamais, même si le meme marche : un client, un employeur ou un collègue reconnaissable (nom, logo, visage, capture), ni politique ni religion. Les posts restent ceux d'un Lead Dev qui pilote ses projets, pas de quelqu'un qui tape sur quelqu'un (Zacaria, 19 déc. 2026). Comm & X filtre avant de pousser un lot ; un meme hors règle ne doit pas arriver au swipe.
+18. Langue : celle du canal. Français sur LinkedIn, anglais sur X. Un meme ↗ pour les deux canaux donne deux versions (légende de l'image et texte du post), une par canal (Zacaria, 19 déc. 2026).
 13. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
 14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
 16. meme-train devient le studio média : widget havesome-feedback, onglet « Posts » avec 1 à 2 visuels par post, 4 gabarits « Blueprint Sombre » (Flux / Architecture, Avant / Après chiffré, Comparatif 2 colonnes, Mème), PNG 1200×675 et 1080×1350, « Demander une nouvelle visu » avec gabarit, ratio, consigne d'une ligne et historique ; « Communications prévues » de Pilotage reste en place tant que l'onglet n'est pas adopté (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/19).
