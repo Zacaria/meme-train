@@ -175,15 +175,17 @@ Format LinkedIn 4:5 : [comparatif](docs/visuals/compare-4x5.png).
 
 `scripts/pending_card.py` (sans LLM) tourne sur la VM Hermes toutes les 15 min (`meme-train-pending.timer`, unités dans `scripts/systemd/`). Il lit `GET /api/pending` avec le jeton de service (`~/.config/meme-train/comm-x-service-token.env`) et tient une seule carte bloquée sur le board `personal-projects` (projet `meme-train`), donc dans « À toi » de Pilotage : `count > 0` sans carte ouverte → création « Swiper les N memes qui t'attendent dans meme-train » ; nombre changé → titre mis à jour ; `count = 0` → carte terminée (`complete --force`, jamais `unblock`). L'id de la carte ouverte est dans `~/.local/state/meme-train/pending-card.json`. `python3 scripts/pending_card.py --dry-run` affiche l'action sans rien écrire.
 
-## Textes Comm & X → Notion → Buffer
+## Textes Comm & X et Posts → Notion → Buffer
 
-Décision 14. Le job cron Hermes `meme-train : textes Comm & X → Notion → brouillon Buffer` (profil `default`, toutes les 15 min) lance `scripts/route_drafts.py prepare` comme moniteur ; l'agent ne se réveille que si la liste change.
+Décision 14. Le job cron Hermes `meme-train : textes Comm & X → Notion → brouillon Buffer` (profil `default`, toutes les 15 min) lance le moniteur `python3 -I scripts/route_drafts.py prepare` ; l'agent ne se réveille que si la liste change. Le moniteur synchronise d'abord les pages « Editorial ideas » en Draft modifiées depuis son premier passage : dernière section « Brouillon LinkedIn » ou « Brouillon X » par page, sans reprendre les textes déjà programmés ou publiés dans le snapshot Pilotage. Les textes deviennent des posts à valider dans meme-train. Une modification Notion après l'envoi ne resynchronise pas le post. Le snapshot se configure par `MEME_TRAIN_SNAPSHOT`, l'API Notion par `MEME_TRAIN_NOTION_API` ; la clé `NOTION_API_KEY` reste prioritaire sur celle de `~/.hermes/.env`.
 
-1. `prepare` lit `GET /api/to-post/drafts?state=pending_buffer`. Pour chaque texte : une page dans la base Notion « Editorial ideas » (Stage Draft, Channels, texte, lien image `/img/<item_id>`), relue après création ; l'image R2 est copiée dans `~/.local/state/meme-train/img/`. Une ligne JSON par texte encore sans brouillon Buffer.
-2. L'agent crée le brouillon Buffer (canal LinkedIn ou X, tag `meme-train`, `saveToDraft`, daté au premier jour ouvré à J+8 à l'heure habituelle du canal) et attache l'image dans l'éditeur Buffer (l'upload MCP n'aboutit pas).
-3. `route_drafts.py done <item_id> <channel> <buffer_post_id>` enregistre le lien Notion ↔ Buffer dans `~/.local/state/meme-train/route-drafts.json` puis appelle `POST /api/to-post/<item_id>/in-buffer`.
+Puis le moniteur émet une ligne JSON par meme ou post validé en attente de brouillon Buffer. Il crée et relit une page Notion si nécessaire et télécharge l'image dans `~/.local/state/meme-train/img/`. L'agent réutilise un brouillon Buffer du même canal au texte exactement identique, quel que soit son tag, et lui attache le PNG ; sinon il crée un brouillon (tag `meme-train` pour les memes seulement). Les lignes portent `kind` et la commande `done` : `done <item_id> <channel> <buffer_post_id>` pour un meme, `done-post <post_id> <buffer_post_id>` pour un post.
 
-Rien n'est programmé ici : Zacaria valide dans Pilotage (« À valider »), puis le job J-7 habituel programme. Le script ne touche pas `~/.hermes/cron/buffer_notes_state.json`. `python3 scripts/route_drafts.py demo` lance l'auto-test.
+Rien n'est programmé ici : Zacaria valide dans Pilotage (« À valider »), puis le job J-7 habituel programme. Le script ne touche pas `~/.hermes/cron/buffer_notes_state.json`. Prompt du job : `scripts/cron/route-drafts.prompt.md`. `python3 -I scripts/route_drafts.py demo` lance l'auto-test.
+
+### Consignes libres → agent
+
+Un second job cron utilise `python3 -I scripts/route_drafts.py visual-requests` comme moniteur silencieux : chaque ligne décrit la consigne et le schéma du gabarit. L'agent prépare un fichier JSON `{data, template?, ratio?}` puis exécute la commande `answer` (`answer-visual <request_id> <fichier.json>`). Le Worker rend le PNG, pas l'agent. Prompt : `scripts/cron/visual-requests.prompt.md`.
 
 ## Développer
 
@@ -220,3 +222,6 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
 16. meme-train devient le studio média : widget havesome-feedback, onglet « Posts » avec 1 à 2 visuels par post, 4 gabarits « Blueprint Sombre » (Flux / Architecture, Avant / Après chiffré, Comparatif 2 colonnes, Mème), PNG 1200×675 et 1080×1350, « Demander une nouvelle visu » avec gabarit, ratio, consigne d'une ligne et historique ; « Communications prévues » de Pilotage reste en place tant que l'onglet n'est pas adopté (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/19).
 17. Rendu sans IA dans le Worker, PNG déterministe par resvg avec polices du repo ; routage des gabarits par mots-clés ; une consigne libre va à un agent par `GET /api/visual-requests`, seule « titre : … » s'applique sur place (choix de l'agent).
+19. Brouillons du copywriter → Posts : pages « Editorial ideas » Stage Draft modifiées après le premier passage, dernière section « Brouillon LinkedIn/X » de la page, `source_id` `notion:<page>:<canal>` ; un texte déjà programmé ou publié n'est pas repris ; un texte modifié dans Notion après l'envoi n'est pas resynchronisé (choix de l'agent).
+20. Valider un post dans meme-train crée (ou complète avec le PNG) le brouillon Buffer ; la programmation reste à la validation Pilotage puis au job J-7 (choix de l'agent).
+21. Les consignes libres sont traitées par un job cron agent séparé qui renvoie des données de gabarit, jamais une image générée (choix de l'agent).
