@@ -126,7 +126,7 @@ Supprime le lot, ses images R2 et ses jugements, sans modifier l'état de sa dem
 
 ### Webhook
 
-Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et l'en-tête `X-Meme-Train-Signature: sha256=<HMAC-SHA256 hex minuscule>`. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
+Renseigner les deux secrets `BATCH_REQUEST_WEBHOOK_URL` et `BATCH_REQUEST_WEBHOOK_SECRET` avec `wrangler secret put` (valeurs jamais dans le repo). Sans les deux, le webhook est désactivé. À chaque demande enregistrée, le Worker envoie un POST JSON avec le corps exact `{"request_id":"…","theme":"…","requested_at":"…"}` et deux en-têtes de même valeur : `X-Hub-Signature-256: sha256=<HMAC-SHA256 hex minuscule>` (celui que lit Comm & X) et `X-Meme-Train-Signature`, identique, gardé pour les autres consommateurs. Délai maximal : 5 s. Un échec ne bloque pas la demande ; son résultat (`sent`, `failed`, `off`) est conservé dans D1. Comm & X vérifie le HMAC sur les octets bruts du corps reçu avec le secret partagé, puis compare les signatures en temps constant.
 
 ### Canaux (UI, derrière Access)
 
