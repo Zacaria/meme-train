@@ -17,7 +17,7 @@ const block = (type, text) => ({ type, [type]: { rich_text: [{ plain_text: text 
 const page = (id, title) => ({ id, url: `https://notion.so/${id}`, properties: { Idea: { title: [{ plain_text: title }] } } });
 const blocks = {
   [A]: [block('heading_2', 'Contexte (privé)'), block('paragraph', 'secret'), block('heading_2', 'Brouillon LinkedIn v1'), block('paragraph', 'vieux'), { type: 'divider' }, block('heading_2', 'Brouillon LinkedIn v2'), block('paragraph', 'Premier paragraphe'), block('paragraph', 'Second paragraphe'), block('bulleted_list_item', 'un'), block('bulleted_list_item', 'deux'), block('heading_2', 'Brouillon X'), block('paragraph', 'An English draft')],
-  [B]: [block('heading_2', 'Brouillon LinkedIn'), block('paragraph', 'déjà programmé')],
+  [B]: [block('heading_2', 'Brouillon LinkedIn'), block('paragraph', 'déjà programmé'), block('heading_2', 'Brouillon X'), block('paragraph', 'Already a Buffer draft')],
 };
 let dev, server, createdPage;
 const exec = promisify(execFile);
@@ -56,7 +56,7 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   writeFileSync(join(dir, 'token.env'), 'CF_ACCESS_CLIENT_ID=id\nCF_ACCESS_CLIENT_SECRET=secret\n');
-  writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ posts: [{ channel: 'linkedin', status: 'scheduled', text: 'déjà   programmé' }, { channel: 'x', status: 'draft', text: 'An English draft' }] }));
+  writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ posts: [{ channel: 'linkedin', status: 'scheduled', text: 'déjà   programmé' }, { channel: 'x', status: 'draft', text: 'Already  a Buffer draft' }] }));
   env = { PATH: process.env.PATH, MEME_TRAIN_ORIGIN: origin, MEME_TRAIN_TOKEN_FILE: join(dir, 'token.env'), MEME_TRAIN_ROUTE_STATE: join(dir, 'state', 'route-drafts.json'), MEME_TRAIN_NOTION_API: `http://127.0.0.1:${server.address().port}`, NOTION_API_KEY: 'dummy', MEME_TRAIN_SNAPSHOT: join(dir, 'snapshot.json'), HERMES_HOME: dir };
   execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'meme-train', '--local', '--persist-to', dir], { stdio: 'ignore' });
   dev = spawn('npx', ['wrangler', 'dev', '--port', '8797', '--inspector-port', '9232', '--persist-to', dir, '--var', 'ALLOW_NO_ACCESS:1', '--local-upstream', 'localhost:8797'], { stdio: 'ignore', detached: true });

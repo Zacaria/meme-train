@@ -141,7 +141,7 @@ def sync_notion(state):
         state["notion_since"] = dt.datetime.now(dt.timezone.utc).isoformat()
         save(state)
     snapshot = json.loads(SNAPSHOT.read_text())
-    sent = {(p.get("channel"), " ".join(p.get("text", "").split())) for p in snapshot["posts"] if p.get("status") != "draft"}
+    sent = {(p.get("channel"), " ".join(p.get("text", "").split())) for p in snapshot["posts"]}  # any Buffer post, drafts included: validating would duplicate it
     sources = state.setdefault("posts_from_notion", {})
     cursor = None
     while True:
@@ -158,7 +158,7 @@ def sync_notion(state):
                 if source in sources:
                     continue
                 if not text or len(text) > 5000 or (channel, " ".join(text.split())) in sent:
-                    print(f"skip {source}: texte vide, trop long ou déjà programmé/publié", file=sys.stderr)
+                    print(f"skip {source}: texte vide, trop long ou déjà dans Buffer", file=sys.stderr)
                     continue
                 post = meme("POST", "/api/posts", {"text": text, "channel": channel, "title": title, "source_id": source})
                 sources[source] = {"post_id": post["id"], "notion_url": page.get("url")}
