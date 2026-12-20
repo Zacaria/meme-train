@@ -21,3 +21,9 @@ migrations_dir = "migrations"
 [[r2_buckets]]
 binding = "IMAGES"
 bucket_name = "meme-train"
+
+# Bundled fonts for the Blueprint Sombre visuals (src/render.js); .wasm is compiled by default.
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf"]
+fallthrough = false

@@ -1,0 +1,120 @@
+// Posts tab end to end on a local `wrangler dev`: copywriter post → visuals → new visual → validation → Buffer.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const PORT = 8798;
+const BASE = `http://localhost:${PORT}`;
+const state = mkdtempSync(join(tmpdir(), "meme-train-posts-"));
+let dev;
+
+before(async () => {
+  execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "meme-train", "--local", "--persist-to", state], { stdio: "ignore" });
+  dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--inspector-port", "9231", "--persist-to", state, "--var", "ALLOW_NO_ACCESS:1", "--local-upstream", `localhost:${PORT}`], { stdio: "ignore", detached: true });
+  for (let i = 0; i < 60; i++) {
+    try { if ((await fetch(BASE + "/me/queue")).ok) return; } catch {}
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("wrangler dev did not start");
+});
+
+after(() => { if (dev) try { process.kill(-dev.pid); } catch {} });
+
+const send = (path, body, method = "POST") => fetch(BASE + path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const get = async (path) => (await fetch(BASE + path)).json();
+const TEXT = "Le déploiement de Bébé Bonjour est passé de 45 min à 4 min.\nUn seul Worker, plus de build Docker.";
+
+async function pngSize(url) {
+  const res = await fetch(BASE + new URL(url, BASE).pathname);
+  assert.equal(res.headers.get("content-type"), "image/png");
+  const buf = Buffer.from(await res.arrayBuffer());
+  return [buf.readUInt32BE(16), buf.readUInt32BE(20)];
+}
+
+test("a copywriter post arrives with its proposed visuals rendered as PNG", async () => {
+  const res = await send("/api/posts", { text: TEXT, channel: "linkedin", source_id: "notion:abc" });
+  assert.equal(res.status, 201);
+  const post = await res.json();
+  assert.equal(post.state, "draft");
+  assert.equal(post.visuals[0].template, "before_after");
+  assert.equal(post.visuals[0].ratio, "4:5");
+  assert.equal(post.visual_id, post.visuals[0].id);
+  assert.deepEqual(await pngSize(post.image_url), [1080, 1350]);
+
+  const again = await send("/api/posts", { text: "autre texte", channel: "linkedin", source_id: "notion:abc" });
+  assert.equal(again.status, 200);
+  assert.equal((await again.json()).id, post.id);
+  assert.equal((await get("/me/queue")).posts_count, 1);
+});
+
+test("the copywriter can give its own visual content, and bad input is refused", async () => {
+  const own = await (await send("/api/posts", { text: "Mon pipeline", channel: "x", visuals: [{ template: "flow", data: { title: "Mon pipeline", steps: ["Idée", "Texte", "Visuel"] } }] })).json();
+  assert.deepEqual(own.visuals.map((v) => [v.template, v.ratio, v.origin]), [["flow", "16:9", "copywriter"]]);
+  assert.deepEqual(await pngSize(own.image_url), [1200, 675]);
+  assert.equal((await send("/api/posts", { text: "", channel: "x" })).status, 400);
+  assert.equal((await send("/api/posts", { text: "ok", channel: "tiktok" })).status, 400);
+  assert.equal((await send("/api/posts", { text: "ok", channel: "x", visuals: [{ template: "flow", data: { title: "t", steps: ["une"] } }] })).status, 400);
+});
+
+test("« Demander une nouvelle visu » renders on the spot, keeps history, and queues free-form instructions for an agent", async () => {
+  const [post] = (await get("/me/posts")).posts.filter((p) => p.source_id === "notion:abc");
+  const v1 = post.visual_id;
+
+  const quick = await (await send(`/me/posts/${post.id}/visuals`, { template: "before_after", ratio: "16:9", instruction: "titre : 11 fois plus rapide" })).json();
+  const latest = quick.visuals.at(-1);
+  assert.equal(quick.visual_id, latest.id);
+  assert.equal(latest.data.title, "11 fois plus rapide");
+  assert.equal(latest.version, post.visuals.length + 1);
+  assert.deepEqual(await pngSize(quick.image_url), [1200, 675]);
+  assert.deepEqual((await get("/api/visual-requests")).requests, []);
+
+  const asked = await (await send(`/me/posts/${post.id}/visuals`, { template: "compare", ratio: "4:5", instruction: "mettre Docker à gauche" })).json();
+  assert.equal(asked.visuals.at(-1).template, "compare");
+  const [request] = (await get("/api/visual-requests")).requests;
+  assert.equal(request.instruction, "mettre Docker à gauche");
+  assert.equal(request.base.template, "compare");
+  assert.match(request.post_text, /45 min/);
+
+  const answered = await (await send(`/api/visual-requests/${request.id}/visual`, { data: { title: "Avant / après le Worker", left: { name: "Docker", points: ["Build 40 min"] }, right: { name: "Worker", points: ["Déploiement 4 min"] } } })).json();
+  assert.equal(answered.visuals.at(-1).origin, "agent");
+  assert.equal(answered.visual_id, answered.visuals.at(-1).id);
+  assert.deepEqual((await get("/api/visual-requests")).requests, []);
+  assert.equal((await send(`/api/visual-requests/${request.id}/visual`, { data: {} })).status, 409);
+
+  const back = await (await send(`/me/posts/${post.id}/visual`, { visual_id: v1 }, "PUT")).json();
+  assert.equal(back.visual_id, v1);
+  assert.equal((await send(`/me/posts/${post.id}/visuals`, { template: "nope", ratio: "16:9" })).status, 400);
+});
+
+test("validation sends the post to the Buffer circuit, and Hermes marks it in Buffer", async () => {
+  const [post] = (await get("/me/posts")).posts.filter((p) => p.source_id === "notion:abc");
+  assert.equal((await send(`/api/posts/${post.id}/in-buffer`, {})).status, 409);
+  const ok = await (await send(`/me/posts/${post.id}/validate`, { validated: true })).json();
+  assert.equal(ok.state, "pending_buffer");
+  assert.equal((await send(`/me/posts/${post.id}/visuals`, { template: "flow", ratio: "16:9" })).status, 409);
+
+  const [pending] = (await get("/api/posts?state=pending_buffer")).posts;
+  assert.equal(pending.id, post.id);
+  assert.match(pending.image_url, /^https:\/\/meme-train\.havesomecode\.io\/api\/visuals\/.+\.png$/);
+  assert.equal(pending.text, TEXT);
+
+  assert.equal((await send(`/api/posts/${post.id}/in-buffer`, {})).status, 200);
+  assert.equal((await get("/api/posts?state=in_buffer")).posts[0].id, post.id);
+  assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: false })).status, 409);
+});
+
+test("the page loads the feedback widget under a CSP limited to feedback and Turnstile", async () => {
+  const res = await fetch(BASE + "/");
+  const csp = res.headers.get("content-security-policy");
+  const html = await res.text();
+  assert.match(html, /<script nonce="[^"]+" src="https:\/\/havesome-feedback\.havesomecode\.io\/widget\.js" data-project="meme-train"/);
+  const nonce = csp.match(/'nonce-([^']+)'/)[1];
+  assert.ok(html.includes(`nonce="${nonce}"`));
+  const origins = new Set(csp.match(/https:\/\/[^\s;]+/g));
+  assert.deepEqual([...origins].sort(), ["https://challenges.cloudflare.com", "https://havesome-feedback.havesomecode.io"]);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.doesNotMatch(csp, /script-src[^;]*'unsafe-inline'/);
+});

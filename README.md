@@ -13,8 +13,9 @@ Source de la demande : https://github.com/Zacaria/agents-agora/issues/8
 
 ## En ligne
 
-- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← ça ne marche pas, → ça marche, coin ↗ ça marche + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes.
-- Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images.
+- UI : https://meme-train.havesomecode.io (Cloudflare Access, `z@havesomecode.io` seulement). Les memes non swipés s'empilent, du plus ancien au plus récent. ← ça ne marche pas, → ça marche, coin ↗ ça marche + je le posterais, puis des pastilles de canaux (LinkedIn, X, cochées par défaut) pour en décocher d'un toucher ; l'onglet « À poster (n) » liste les memes ↗ pas encore utilisés, avec leurs canaux restants, un filtre par canal et un bouton Retirer par canal ; les canaux se modifient dans ⚙ Réglages (ajouter, renommer, retirer) ; commentaires types (⚙ pour les modifier) et texte libre optionnels. « Nouveau batch » permet de demander un lot avec un thème facultatif et de suivre les demandes. L'onglet « Posts (n) » montre les posts du copywriter avec leur visuel (voir « Posts et visuels ») ; le bouton de retour du widget havesome-feedback, en bas de page, sert à signaler un bug ou demander une amélioration.
+- Code : un Worker (`src/`), D1 `meme-train` (`migrations/`), R2 `meme-train` pour les images et les visuels (`visuals/<id>.png`).
+- Page : CSP stricte, seules origines tierces `https://havesome-feedback.havesomecode.io` (script et formulaire du widget, projet `meme-train` dans sa table `projects`) et `https://challenges.cloudflare.com` (Turnstile du formulaire). Les scripts de la page portent un nonce tiré à chaque réponse.
 
 ## API pour Comm & X
 
@@ -139,6 +140,37 @@ curl -H "CF-Access-Client-Id: $ID" -H "CF-Access-Client-Secret: $SECRET" \
   "https://meme-train.havesomecode.io/api/feedback?since=2026-12-19T00:00:00Z"
 ```
 
+## Posts et visuels
+
+Le copywriter dépose un post ; meme-train lui propose 1 à 2 visuels « Blueprint Sombre » rendus en PNG ; Zacaria choisit une version, en demande une autre si besoin, puis valide. Un post validé suit le même circuit Buffer que les memes : Hermes crée le brouillon Buffer (texte + PNG), sans programmer ni publier.
+
+**Gabarits** (`src/visuals.js`) : `flow` (Flux / Architecture, 2 à 5 étapes), `before_after` (Avant / Après chiffré, écart calculé quand les unités concordent), `compare` (Comparatif 2 colonnes, ✗ / ✓), `meme` (deux panneaux non / oui, ou un meme R2 encadré via `image_item_id`). Ratios `16:9` (1200×675, X) et `4:5` (1080×1350, LinkedIn) ; le canal choisit le ratio par défaut. Charte : fond ardoise et grille technique, texte blanc, badges monospace, accents cyan / émeraude / indigo, signature `havesomecode.io` · `@ChtatarZacaria`. Le SVG est converti en PNG dans le Worker par resvg (WebAssembly) avec les seules polices du repo (Inter, JetBrains Mono, OFL, sous-ensembles dans `src/fonts/`, refaits par `scripts/build_fonts.py`) : même contenu, mêmes octets. Les caractères que ces polices n'ont pas (emoji) sont retirés du visuel.
+
+**Routage** (choix de l'agent, à changer si Zacaria veut autre chose) : mots-clés et motifs simples. Une chaîne `A → B → C` ou du vocabulaire d'architecture donne `flow` ; une paire de chiffres (« de 45 min à 4 min », `10 → 2`) donne `before_after` ; « A vs B » ou des listes ❌ / ✅ donnent `compare` ; sinon `meme`. Le second gabarit n'est proposé que s'il marque lui aussi des points.
+
+### API (jeton de service, comme le reste de `/api`)
+
+- `POST /api/posts` : `{ "text", "channel", "title"?, "source_id"?, "visuals"? }`. `visuals` (1 ou 2) laisse le copywriter donner son contenu : `[{ "template": "flow", "ratio"?: "16:9", "data": { "title", "steps": ["…", { "label", "detail" }] } }]` ; formes de `data` : `before_after` `{ title, metric?, before: { value, label? }, after: { value, label? }, delta? }`, `compare` `{ title, left: { name, points[] }, right: { name, points[] } }`, `meme` `{ top, bottom, title?, image_item_id? }`. Sans `visuals`, meme-train extrait le contenu du texte. `201` : le post (ci-dessous). Même `source_id` déjà reçu : `200` avec le post existant, inchangé. `400` si le texte est vide ou dépasse 5 000 caractères, si le canal est inconnu ou si `data` ne remplit pas le gabarit.
+- `GET /api/posts[?state=draft|pending_buffer|in_buffer]` : `{ "posts": [{ "id", "source_id", "title", "text", "channel", "state", "visual_id", "image_url", "visuals": [{ "id", "version", "template", "ratio", "data", "instruction", "origin", "image_url" }], "requests": […], "created_at", "updated_at", "validated_at" }] }`, du plus récent au plus ancien. `image_url` est le PNG de la version choisie (`/api/visuals/<id>.png`). Hermes lit `?state=pending_buffer` pour créer les brouillons Buffer.
+- `POST /api/posts/<id>/in-buffer` : brouillon Buffer créé, `pending_buffer` → `in_buffer` (idempotent). `409` si le post n'est pas validé.
+- `GET /api/visual-requests[?status=pending|done]` : les consignes libres de Zacaria pour un agent, avec le texte du post et la version de départ (`base: { visual_id, template, data, image_url }`).
+- `POST /api/visual-requests/<id>/visual` : `{ "data", "template"?, "ratio"? }` (par défaut ceux de la demande). Ajoute une version `origin: "agent"`, la sélectionne tant que le post est en brouillon et ferme la demande. `409` si déjà traitée.
+- `GET /api/visuals/<id>.png` : le PNG d'une version.
+
+### UI (derrière Access)
+
+Onglet « Posts » : texte, visuel choisi, PNG téléchargeable, versions en vignettes (un toucher change la version), « Valider · brouillon Buffer » et « Annuler la validation » tant que Hermes n'a pas créé le brouillon. « Demander une nouvelle visu » : gabarit, ratio, consigne d'une ligne facultative. La nouvelle version est rendue tout de suite ; « titre : … » change le titre sur-le-champ, toute autre consigne part dans `GET /api/visual-requests` et la version revue de l'agent arrive ensuite dans l'historique. Routes : `GET /me/posts`, `POST /me/posts/<id>/visuals` `{ template, ratio, instruction? }`, `PUT /me/posts/<id>/visual` `{ visual_id }`, `POST /me/posts/<id>/validate` `{ validated }`, `GET /visuals/<id>.png`.
+
+`node scripts/render-samples.mjs <dossier>` rend les 4 gabarits dans les 2 ratios à partir de posts d'exemple. Rendus actuels :
+
+| Flux / Architecture | Avant / Après chiffré |
+| --- | --- |
+| ![Flux](docs/visuals/flow-16x9.png) | ![Avant / Après](docs/visuals/before_after-16x9.png) |
+| **Comparatif 2 colonnes** | **Mème** |
+| ![Comparatif](docs/visuals/compare-16x9.png) | ![Mème](docs/visuals/meme-16x9.png) |
+
+Format LinkedIn 4:5 : [comparatif](docs/visuals/compare-4x5.png).
+
 ## Carte Kanban « memes qui t'attendent »
 
 `scripts/pending_card.py` (sans LLM) tourne sur la VM Hermes toutes les 15 min (`meme-train-pending.timer`, unités dans `scripts/systemd/`). Il lit `GET /api/pending` avec le jeton de service (`~/.config/meme-train/comm-x-service-token.env`) et tient une seule carte bloquée sur le board `personal-projects` (projet `meme-train`), donc dans « À toi » de Pilotage : `count > 0` sans carte ouverte → création « Swiper les N memes qui t'attendent dans meme-train » ; nombre changé → titre mis à jour ; `count = 0` → carte terminée (`complete --force`, jamais `unblock`). L'id de la carte ouverte est dans `~/.local/state/meme-train/pending-card.json`. `python3 scripts/pending_card.py --dry-run` affiche l'action sans rien écrire.
@@ -157,7 +189,7 @@ Rien n'est programmé ici : Zacaria valide dans Pilotage (« À valider »), pui
 
 ```sh
 npm install
-npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression) + logique de la carte Kanban
+npm test        # wrangler dev local + parcours complets (lot → file → swipe → feedback → à poster → canaux → suppression, posts → visuels → validation), gabarits et PNG, logique de la carte Kanban
 npm run dev     # UI locale sur http://localhost:8787 (contrôle Access sauté sur localhost seulement)
 npm run deploy  # migrations D1 distantes puis wrangler deploy (jeton Cloudflare requis)
 ```
@@ -186,3 +218,5 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 18. Langue : celle du canal. Français sur LinkedIn, anglais sur X. Un meme ↗ pour les deux canaux donne deux versions (légende de l'image et texte du post), une par canal (Zacaria, 19 déc. 2026).
 13. Zacaria demande un lot à la volée depuis l'UI, avec un thème/angle optionnel ; plusieurs lots par jour ; Comm & X est réveillé par webhook signé (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/10 ; header, signature et timeout : choix de l'agent).
 14. Les canaux visés par un meme ↗ sont une table modifiable ; après ↗ tous sont cochés, au moins un reste requis ; « utilisé » se marque par canal ; ajouter un canal ne touche pas aux memes déjà jugés (Zacaria, 19 déc. 2026 ; ids = slugs, filtre `?channel=`, `channels` = canaux restants dans `/api/to-post` : choix de l'agent).
+16. meme-train devient le studio média : widget havesome-feedback, onglet « Posts » avec 1 à 2 visuels par post, 4 gabarits « Blueprint Sombre » (Flux / Architecture, Avant / Après chiffré, Comparatif 2 colonnes, Mème), PNG 1200×675 et 1080×1350, « Demander une nouvelle visu » avec gabarit, ratio, consigne d'une ligne et historique ; « Communications prévues » de Pilotage reste en place tant que l'onglet n'est pas adopté (Zacaria, 19 déc. 2026, https://github.com/Zacaria/agents-agora/issues/19).
+17. Rendu sans IA dans le Worker, PNG déterministe par resvg avec polices du repo ; routage des gabarits par mots-clés ; une consigne libre va à un agent par `GET /api/visual-requests`, seule « titre : … » s'applique sur place (choix de l'agent).
