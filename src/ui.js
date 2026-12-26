@@ -90,6 +90,7 @@ export const UI_HTML = `<!doctype html>
   .post-card .visual { width:100%; border-radius:8px; background:#0B1220; display:block; }
   .post-card .visual.r169 { aspect-ratio:1200/675; } .post-card .visual.r45 { aspect-ratio:1080/1350; max-height:70vh; object-fit:contain; }
   .post-card .vlabel { font: 12px ui-monospace, monospace; color:var(--muted); }
+  .post-card .vreason { font-size: 13px; color:var(--muted); overflow-wrap:anywhere; }
   .versions { display:flex; gap:8px; overflow-x:auto; padding-bottom:4px; }
   .versions button { flex:none; padding:3px; border-radius:8px; box-shadow:none; display:flex; flex-direction:column; align-items:center; gap:2px; font: 11px ui-monospace, monospace; min-width:44px; }
   .versions button[aria-pressed="true"] { border-width:3px; border-color:var(--funny); }
@@ -302,7 +303,9 @@ function postCard(post) {
     const img = el("img", "visual " + (current.ratio === "4:5" ? "r45" : "r169")); img.alt = "Visuel " + tplName(current.template); img.src = current.image_url;
     const label = el("div", "vlabel", "v" + current.version + " · " + tplName(current.template) + " · " + current.ratio + (current.instruction ? " · « " + current.instruction + " »" : ""));
     const dl = el("a", "dl", "Télécharger le PNG"); dl.href = current.image_url; dl.download = "post-" + post.id.slice(0, 8) + "-v" + current.version + ".png";
-    card.append(img, label, dl);
+    card.append(img, label);
+    if (current.reason) card.appendChild(el("div", "vreason", current.reason));
+    card.appendChild(dl);
   }
   if (post.visuals.length > 1) {
     const strip = el("div", "versions");

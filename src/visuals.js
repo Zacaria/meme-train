@@ -287,14 +287,14 @@ function memeSvg(W, H, d) {
   if (d.image) {
     // Classic meme: picture framed in the grid, punchlines above and below.
     const capSize = W > H ? [40, 34, 30] : [52, 44, 38];
-    const topCap = fit(d.top, FONT.display, capSize, W - pad * 2, 2);
-    const botCap = fit(d.bottom, FONT.display, capSize, W - pad * 2, 2);
-    const t1 = textBlock(topCap, FONT.display, W / 2, top, C.text, { anchor: "middle", lh: 1.08 });
-    const capH = botCap.size * (1.08 + (botCap.lines.length - 1) * 1.08);
-    const imgTop = t1.bottom + 20, imgBottom = bottom - capH - 20;
-    body += t1.svg + `<rect x="${pad}" y="${imgTop}" width="${W - pad * 2}" height="${imgBottom - imgTop}" rx="18" fill="#000" stroke="${C.cyan}" stroke-width="2"/>` +
+    const topCap = d.top && fit(d.top, FONT.display, capSize, W - pad * 2, 2);
+    const botCap = d.bottom && fit(d.bottom, FONT.display, capSize, W - pad * 2, 2);
+    const t1 = topCap && textBlock(topCap, FONT.display, W / 2, top, C.text, { anchor: "middle", lh: 1.08 });
+    const capH = botCap ? botCap.size * (1.08 + (botCap.lines.length - 1) * 1.08) : 0;
+    const imgTop = t1 ? t1.bottom + 20 : top, imgBottom = bottom - capH - (botCap ? 20 : 0);
+    body += (t1?.svg || "") + `<rect x="${pad}" y="${imgTop}" width="${W - pad * 2}" height="${imgBottom - imgTop}" rx="18" fill="#000" stroke="${C.cyan}" stroke-width="2"/>` +
       `<image x="${pad + 4}" y="${imgTop + 4}" width="${W - pad * 2 - 8}" height="${imgBottom - imgTop - 8}" href="${esc(d.image)}" preserveAspectRatio="xMidYMid meet"/>` +
-      textBlock(botCap, FONT.display, W / 2, imgBottom + 18, C.emerald, { anchor: "middle", lh: 1.08 }).svg;
+      (botCap ? textBlock(botCap, FONT.display, W / 2, imgBottom + 18, C.emerald, { anchor: "middle", lh: 1.08 }).svg : "");
     return frame(W, H, body, "MÈME", C.cyan);
   }
   // Two-panel "non / oui" meme drawn in the charter: the rejected thing above, the preferred one below.
@@ -358,10 +358,13 @@ export function normalize(template, raw) {
   }
   if (template === "meme") {
     const top = str(d.top, LIMITS.line), bottom = str(d.bottom, LIMITS.line);
-    if (!top || !bottom) return null;
-    const out = { top, bottom };
+    const imageId = typeof d.image_item_id === "string" && /^[\w-]{1,64}$/.test(d.image_item_id) ? d.image_item_id : null;
+    if (!imageId && (!top || !bottom)) return null;
+    const out = {};
+    if (top) out.top = top;
+    if (bottom) out.bottom = bottom;
     if (title) out.title = title;
-    if (typeof d.image_item_id === "string" && /^[\w-]{1,64}$/.test(d.image_item_id)) out.image_item_id = d.image_item_id;
+    if (imageId) out.image_item_id = imageId;
     return out;
   }
   return null;
@@ -527,7 +530,7 @@ export function propose(text, channel) {
 export function applyInstruction(template, data, instruction) {
   const m = String(instruction || "").match(/^\s*titre\s*:\s*(.+)$/i);
   if (!m) return { data, applied: false };
-  const key = template === "meme" ? "top" : "title";
+  const key = template === "meme" && !(data.image_item_id && !data.top) ? "top" : "title";
   const next = normalize(template, { ...data, [key]: m[1] });
   return next ? { data: next, applied: true } : { data, applied: false };
 }

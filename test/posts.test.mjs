@@ -106,6 +106,45 @@ test("validation sends the post to the Buffer circuit, and Hermes marks it in Bu
   assert.equal((await send(`/me/posts/${post.id}/validate`, { validated: false })).status, 409);
 });
 
+test("service API edits, visual selection and validation", async () => {
+  const invalid = { text: "test", channel: "x", source_id: "missing-image", visuals: [{ template: "meme", data: { image_item_id: "missing" }, reason: "choix" }] };
+  assert.equal((await send('/api/posts', invalid)).status, 400);
+  delete invalid.visuals;
+  const postRes = await send('/api/posts', invalid);
+  assert.equal(postRes.status, 201);
+  const post = await postRes.json();
+  const created = await (await send(`/api/posts/${post.id}/visuals`, { template: 'meme', data: { top: 'Avant', bottom: 'Après' }, reason: '  Bon   choix  ' })).json();
+  assert.equal(created.visuals.at(-1).origin, 'agent');
+  assert.equal(created.visuals.at(-1).reason, 'Bon choix');
+  assert.equal(created.visual_id, created.visuals.at(-1).id);
+  const selected = await (await send(`/api/posts/${post.id}/visual`, { visual_id: post.visual_id }, 'PUT')).json();
+  assert.match(selected.image_url, /^https:\/\//);
+  assert.equal((await send(`/api/posts/${post.id}/visual`, { visual_id: null }, 'PUT')).status, 200);
+  assert.equal((await send(`/api/posts/${post.id}/validate`, { validated: true })).status, 200);
+  const unchanged = await (await send(`/api/posts/${post.id}`, { text: ' test ' }, 'PUT')).json();
+  assert.equal(unchanged.state, 'pending_buffer');
+  const changed = await (await send(`/api/posts/${post.id}`, { text: ' corrigé ' }, 'PUT')).json();
+  assert.equal(changed.state, 'draft');
+  assert.equal(changed.validated_at, null);
+  await send(`/api/posts/${post.id}/validate`, { validated: true });
+  assert.equal((await get('/api/posts?state=pending_buffer')).posts.find(p => p.id === post.id).text, 'corrigé');
+  await send(`/api/posts/${post.id}/in-buffer`, {});
+  assert.equal((await send(`/api/posts/${post.id}`, { text: 'nouveau' }, 'PUT')).status, 409);
+});
+
+test("a validated meme becomes a post's visual without captions, and is used up once the post is in Buffer", async () => {
+  const batch = await (await send("/api/batches", { date: "2026-12-14", items: [{ image_url: "https://i.imgflip.com/1ur9b0.jpg", title: "Mème" }] })).json();
+  const item = batch.items[0].id;
+  await send("/me/judgments", { item_id: item, verdict: "funny_postable", channels: ["linkedin", "x"] });
+  const post = await (await send("/api/posts", { text: "Un post", channel: "x", visuals: [{ template: "meme", data: { image_item_id: item, title: "Le lien" }, reason: "Même idée que le post." }] })).json();
+  assert.deepEqual(post.visuals.map((v) => [v.origin, v.reason, v.data]), [["agent", "Même idée que le post.", { title: "Le lien", image_item_id: item }]]);
+  assert.deepEqual(await pngSize(post.image_url), [1200, 675]);
+  await send(`/api/posts/${post.id}/validate`, { validated: true });
+  assert.equal((await get("/api/to-post?channel=x")).items.length, 1);
+  await send(`/api/posts/${post.id}/in-buffer`, {});
+  assert.deepEqual((await get("/api/to-post")).items.map((i) => i.channels), [["linkedin"]]);
+});
+
 test("the page loads the feedback widget under a CSP limited to feedback and Turnstile", async () => {
   const res = await fetch(BASE + "/");
   const csp = res.headers.get("content-security-policy");

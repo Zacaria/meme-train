@@ -29,7 +29,7 @@ export async function createPost(request, env) {
   let visuals;
   if (body.visuals !== undefined) {
     if (!Array.isArray(body.visuals) || body.visuals.length < 1 || body.visuals.length > 2) throw new HttpError(400, "visuals must hold 1 or 2 entries");
-    visuals = body.visuals.map((v, i) => checkedVisual(v, `visuals[${i}]`, ratioFor(channel)));
+    visuals = await Promise.all(body.visuals.map((v, i) => checkedVisual(env, v, `visuals[${i}]`, ratioFor(channel))));
   } else {
     visuals = propose(text, channel);
   }
@@ -40,7 +40,7 @@ export async function createPost(request, env) {
     .bind(id, sourceId, body.title?.trim() || null, text, channel, now, now).run();
   let first = null;
   for (const v of visuals) {
-    const visualId = await addVisual(env, id, { ...v, origin: body.visuals ? "copywriter" : "auto" });
+    const visualId = await addVisual(env, id, { ...v, origin: body.visuals ? (v.reason ? "agent" : "copywriter") : "auto" });
     first ??= visualId;
   }
   await env.DB.prepare("UPDATE posts SET visual_id = ? WHERE id = ?").bind(first, id).run();
@@ -59,11 +59,18 @@ export async function listPosts(env, url, forApi) {
 
 // Hermes created the Buffer draft from the validated post: same circuit as the memes' drafts.
 export async function markPostInBuffer(env, id) {
-  const post = await env.DB.prepare("SELECT state FROM posts WHERE id = ?").bind(id).first();
+  const post = await env.DB.prepare("SELECT p.state, p.channel, v.data FROM posts p LEFT JOIN post_visuals v ON v.id = p.visual_id WHERE p.id = ?").bind(id).first();
   if (!post) throw new HttpError(404, "unknown post");
   if (post.state === "draft") throw new HttpError(409, "post is not validated");
   if (post.state === "pending_buffer") {
-    await env.DB.prepare("UPDATE posts SET state = 'in_buffer', updated_at = ? WHERE id = ?").bind(new Date().toISOString(), id).run();
+    const now = new Date().toISOString();
+    const item = post.data && JSON.parse(post.data).image_item_id;
+    await env.DB.batch([
+      env.DB.prepare("UPDATE judgment_channels SET used_at = COALESCE(used_at, ?) WHERE item_id = ? AND channel = ? AND EXISTS (SELECT 1 FROM posts WHERE id = ? AND state = 'pending_buffer')").bind(now, item || null, post.channel, id),
+      env.DB.prepare("UPDATE posts SET state = 'in_buffer', updated_at = ? WHERE id = ? AND state = 'pending_buffer'").bind(now, id),
+    ]);
+    const current = await env.DB.prepare("SELECT state FROM posts WHERE id = ?").bind(id).first();
+    if (current.state !== "in_buffer") throw new HttpError(409, "post is not validated");
   }
   return json({ id, state: "in_buffer" });
 }
@@ -91,7 +98,7 @@ export async function answerVisualRequest(request, env, requestId) {
   if (!row) throw new HttpError(404, "unknown request");
   if (row.status !== "pending") throw new HttpError(409, "request already answered");
   const body = await readJson(request);
-  const v = checkedVisual({ template: body.template ?? row.template, ratio: body.ratio ?? row.ratio, data: body.data }, "body", row.ratio);
+  const v = await checkedVisual(env, { template: body.template ?? row.template, ratio: body.ratio ?? row.ratio, data: body.data, reason: body.reason }, "body", row.ratio);
   const visualId = await addVisual(env, row.post_id, { ...v, origin: "agent" });
   const now = new Date().toISOString();
   await env.DB.batch([
@@ -105,11 +112,17 @@ export async function answerVisualRequest(request, env, requestId) {
 
 // « Demander une nouvelle visu »: renders at once from the chosen template and ratio; a free-form instruction
 // is also queued for an agent (GET /api/visual-requests), whose answer arrives as a later version.
-export async function requestVisual(request, env, postId) {
-  const post = await env.DB.prepare("SELECT text, state, visual_id FROM posts WHERE id = ?").bind(postId).first();
+export async function requestVisual(request, env, postId, forApi = false) {
+  const post = await env.DB.prepare("SELECT text, channel, state, visual_id FROM posts WHERE id = ?").bind(postId).first();
   if (!post) throw new HttpError(404, "unknown post");
   if (post.state !== "draft") throw new HttpError(409, "post already validated");
   const body = await readJson(request);
+  if (forApi && body.data !== undefined) {
+    const v = await checkedVisual(env, body, "body", ratioFor(post.channel));
+    const visualId = await addVisual(env, postId, { ...v, origin: "agent" });
+    await env.DB.prepare("UPDATE posts SET visual_id = ?, updated_at = ? WHERE id = ? AND state = 'draft'").bind(visualId, new Date().toISOString(), postId).run();
+    return json(await postView(env, postId, true), 201);
+  }
   if (!TEMPLATES.includes(body.template)) throw new HttpError(400, `template must be one of ${TEMPLATES.join(", ")}`);
   if (!RATIOS[body.ratio]) throw new HttpError(400, `ratio must be one of ${Object.keys(RATIOS).join(", ")}`);
   if (body.instruction !== undefined && typeof body.instruction !== "string") throw new HttpError(400, "instruction must be a string");
@@ -128,24 +141,26 @@ export async function requestVisual(request, env, postId) {
       .bind(crypto.randomUUID(), postId, body.template, body.ratio, instruction, visualId, now));
   }
   await env.DB.batch(statements);
-  return json(await postView(env, postId, false), 201);
+  return json(await postView(env, postId, forApi), 201);
 }
 
-export async function selectVisual(request, env, postId) {
+export async function selectVisual(request, env, postId, forApi = false) {
   const body = await readJson(request);
-  if (typeof body.visual_id !== "string") throw new HttpError(400, "visual_id must be a string");
+  if (body.visual_id !== null && typeof body.visual_id !== "string") throw new HttpError(400, "visual_id must be a string or null");
   const post = await env.DB.prepare("SELECT state FROM posts WHERE id = ?").bind(postId).first();
   if (!post) throw new HttpError(404, "unknown post");
   if (post.state !== "draft") throw new HttpError(409, "post already validated");
-  const owned = await env.DB.prepare("SELECT 1 FROM post_visuals WHERE id = ? AND post_id = ?").bind(body.visual_id, postId).first();
-  if (!owned) throw new HttpError(404, "unknown visual for this post");
+  if (body.visual_id !== null) {
+    const owned = await env.DB.prepare("SELECT 1 FROM post_visuals WHERE id = ? AND post_id = ?").bind(body.visual_id, postId).first();
+    if (!owned) throw new HttpError(404, "unknown visual for this post");
+  }
   await env.DB.prepare("UPDATE posts SET visual_id = ?, updated_at = ? WHERE id = ?").bind(body.visual_id, new Date().toISOString(), postId).run();
-  return json(await postView(env, postId, false));
+  return json(await postView(env, postId, forApi));
 }
 
 // `{ validated: true }` sends the post (text + selected visual) to the Buffer draft circuit; false takes it back
 // while Hermes has not created the Buffer draft yet.
-export async function validatePost(request, env, postId) {
+export async function validatePost(request, env, postId, forApi = false) {
   const body = await readJson(request);
   if (typeof body.validated !== "boolean") throw new HttpError(400, "validated must be a boolean");
   const post = await env.DB.prepare("SELECT state FROM posts WHERE id = ?").bind(postId).first();
@@ -154,7 +169,23 @@ export async function validatePost(request, env, postId) {
   const now = new Date().toISOString();
   await env.DB.prepare("UPDATE posts SET state = ?, validated_at = ?, updated_at = ? WHERE id = ?")
     .bind(body.validated ? "pending_buffer" : "draft", body.validated ? now : null, now, postId).run();
-  return json(await postView(env, postId, false));
+  return json(await postView(env, postId, forApi));
+}
+
+// Corrected text while the post is not in Buffer. A validated post goes back to draft: Zacaria validates the exact text that leaves.
+export async function updateText(request, env, postId) {
+  const body = await readJson(request);
+  const text = typeof body.text === "string" ? body.text.trim() : "";
+  if (!text || text.length > MAX_TEXT) throw new HttpError(400, `text must be a non-empty string of at most ${MAX_TEXT} characters`);
+  const post = await env.DB.prepare("SELECT text, state FROM posts WHERE id = ?").bind(postId).first();
+  if (!post) throw new HttpError(404, "unknown post");
+  if (post.state === "in_buffer") throw new HttpError(409, "post is already in Buffer");
+  if (post.text !== text) {
+    const result = await env.DB.prepare("UPDATE posts SET text = ?, updated_at = ?, state = 'draft', validated_at = NULL WHERE id = ? AND state != 'in_buffer'")
+      .bind(text, new Date().toISOString(), postId).run();
+    if (!result.meta.changes) throw new HttpError(409, "post is already in Buffer");
+  }
+  return json(await postView(env, postId, true));
 }
 
 export async function postsCount(env) {
@@ -176,22 +207,29 @@ async function knownChannel(env, channel) {
   return channel;
 }
 
-function checkedVisual(v, where, defaultRatio) {
+async function checkedVisual(env, v, where, defaultRatio) {
   if (!v || !TEMPLATES.includes(v.template)) throw new HttpError(400, `${where}.template must be one of ${TEMPLATES.join(", ")}`);
   const ratio = v.ratio ?? defaultRatio;
   if (!RATIOS[ratio]) throw new HttpError(400, `${where}.ratio must be one of ${Object.keys(RATIOS).join(", ")}`);
   const data = normalize(v.template, v.data);
-  if (!data) throw new HttpError(400, `${where}.data does not fit the ${v.template} template`);
-  return { template: v.template, ratio, data };
+  if (!data || (v.data?.image_item_id !== undefined && !data.image_item_id)) throw new HttpError(400, `${where}.data does not fit the ${v.template} template`);
+  if (data.image_item_id) {
+    const obj = await env.IMAGES.head(data.image_item_id);
+    if (!obj || !["image/png", "image/jpeg"].includes(obj.httpMetadata?.contentType)) throw new HttpError(400, `${where}.data.image_item_id not found or unsupported`);
+  }
+  if (v.reason !== undefined && typeof v.reason !== "string") throw new HttpError(400, `${where}.reason must be a string`);
+  const reason = v.reason === undefined ? null : v.reason.replace(/\s+/g, " ").trim();
+  if (reason !== null && (!reason || reason.length > 200)) throw new HttpError(400, `${where}.reason must be 1 to 200 characters`);
+  return { template: v.template, ratio, data, reason };
 }
 
-async function addVisual(env, postId, { template, ratio, data, instruction = null, origin }) {
+async function addVisual(env, postId, { template, ratio, data, instruction = null, reason = null, origin }) {
   const png = await renderPng(buildSvg(template, ratio, data, await memeImage(env, data)));
   const id = crypto.randomUUID();
   await env.IMAGES.put(`visuals/${id}.png`, png, { httpMetadata: { contentType: "image/png" } });
   const { next } = await env.DB.prepare("SELECT COALESCE(MAX(version), 0) + 1 AS next FROM post_visuals WHERE post_id = ?").bind(postId).first();
-  await env.DB.prepare("INSERT INTO post_visuals (id, post_id, version, template, ratio, data, instruction, origin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-    .bind(id, postId, next, template, ratio, JSON.stringify(data), instruction, origin, new Date().toISOString()).run();
+  await env.DB.prepare("INSERT INTO post_visuals (id, post_id, version, template, ratio, data, instruction, origin, created_at, reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(id, postId, next, template, ratio, JSON.stringify(data), instruction, origin, new Date().toISOString(), reason).run();
   return id;
 }
 
@@ -210,7 +248,7 @@ async function memeImage(env, data) {
 async function postView(env, id, forApi) {
   const post = await env.DB.prepare("SELECT id, source_id, title, text, channel, state, visual_id, created_at, updated_at, validated_at FROM posts WHERE id = ?").bind(id).first();
   const { results: versions } = await env.DB.prepare(
-    "SELECT id, version, template, ratio, data, instruction, origin, created_at FROM post_visuals WHERE post_id = ? ORDER BY version",
+    "SELECT id, version, template, ratio, data, instruction, origin, reason, created_at FROM post_visuals WHERE post_id = ? ORDER BY version",
   ).bind(id).all();
   const { results: requests } = await env.DB.prepare(
     "SELECT id, template, ratio, instruction, status, requested_at, done_visual_id FROM visual_requests WHERE post_id = ? ORDER BY requested_at",

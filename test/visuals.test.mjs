@@ -62,6 +62,8 @@ test("normalize refuses data that cannot fill the template", () => {
   assert.equal(normalize("before_after", { title: "T", before: { value: "1" } }), null);
   assert.equal(normalize("compare", { title: "T", left: { name: "A" } }), null);
   assert.equal(normalize("meme", { top: "haut" }), null);
+  assert.deepEqual(normalize("meme", { image_item_id: "meme-1" }), { image_item_id: "meme-1" });
+  assert.equal(applyInstruction("meme", { image_item_id: "meme-1" }, "titre : Bonjour").data.title, "Bonjour");
   assert.equal(normalize("nope", {}), null);
 });
 

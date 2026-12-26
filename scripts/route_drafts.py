@@ -4,6 +4,7 @@
 prepare synchronises Notion, then emits pending Buffer work (silent when empty).
 done ITEM CHANNEL BUFFER_POST_ID and done-post POST_ID BUFFER_POST_ID record completion.
 visual-requests emits pending instructions; answer-visual REQUEST_ID FILE submits template data.
+choose-visual POST_ID chooses and adds a visual to a draft post.
 demo runs offline assertions. Buffer scheduling remains gated by Pilotage validation.
 Never touches ~/.hermes/cron/buffer_notes_state.json.
 """
@@ -11,7 +12,9 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
+import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -21,15 +24,17 @@ ORIGIN = os.environ.get("MEME_TRAIN_ORIGIN", "https://meme-train.havesomecode.io
 TOKEN_FILE = Path(os.environ.get("MEME_TRAIN_TOKEN_FILE", "~/.config/meme-train/comm-x-service-token.env")).expanduser()
 STATE_FILE = Path(os.environ.get("MEME_TRAIN_ROUTE_STATE", "~/.local/state/meme-train/route-drafts.json")).expanduser()
 IMG_DIR = STATE_FILE.parent / "img"
+CLAUDE = str(Path(os.environ.get("MEME_TRAIN_CLAUDE", "~/.local/bin/claude")).expanduser())
+CHOICE_PROMPT = (Path(__file__).resolve().parent / "choose-visual.prompt.md").read_text()
 ENV_FILE = Path(os.environ.get("HERMES_HOME", "~/.hermes")).expanduser() / ".env"
 DATA_SOURCE = "64c011c4-76f2-4120-a92e-ca8c61616dc8"
 NOTION_API = os.environ.get("MEME_TRAIN_NOTION_API", "https://api.notion.com/v1").rstrip("/")
 SNAPSHOT = Path(os.environ.get("MEME_TRAIN_SNAPSHOT", "~/.hermes/pilotage/communications.json")).expanduser()
-SCHEMAS = {
-    "flow": '{ title, steps: 2 à 5 × ("texte" | { label, detail }) }',
-    "before_after": "{ title, metric?, before: { value, label? }, after: { value, label? }, delta? }",
-    "compare": "{ title, left: { name, points[] }, right: { name, points[] } }",
-    "meme": "{ top, bottom, title?, image_item_id? }",
+SCHEMAS = {  # lengths mirror LIMITS in src/visuals.js
+    "flow": '{ title (120), steps: 2 à 5 × ("texte" (48) | { label (48), detail (90) }) }',
+    "before_after": "{ title (120), metric? (40), before: { value (16), label? (90) }, after: { value (16), label? (90) }, delta? (12) }",
+    "compare": "{ title (120), left: { name (40), points: 1 à 5 × (80) }, right: { name (40), points: 1 à 5 × (80) } }",
+    "meme": "{ top? (110), bottom? (110), title? (120), image_item_id? } (top et bottom requis sans image)",
 }
 # channel -> Buffer channel id, Notion Channels option, hour (Paris) used by the J-7 job
 CHANNELS = {
@@ -136,6 +141,49 @@ def extract_drafts(blocks):
     return drafts
 
 
+def choose_visual(text, channel):
+    feedback = meme("GET", "/api/feedback")["feedback"]
+    posts = meme("GET", "/api/posts")["posts"]
+    drafts = meme("GET", "/api/to-post/drafts")["drafts"]
+    items = meme("GET", "/api/to-post?" + urllib.parse.urlencode({"channel": channel}))["items"]
+    words = lambda url: urllib.parse.unquote(urllib.parse.urlparse(url or "").path)
+    excluded = {d["item_id"] for d in drafts if d["channel"] == channel}
+    for post in posts:
+        if post["channel"] == channel:
+            selected = next((v for v in post["visuals"] if v["id"] == post["visual_id"]), None)
+            if selected and selected["data"].get("image_item_id"):
+                excluded.add(selected["data"]["image_item_id"])
+    memes = [{"image_item_id": i["item_id"], "title": i["title"], "caption": i["caption"], "words": words(i["source_url"]), "comment": i["comment"]} for i in items if i["item_id"] not in excluded]
+    payload = {
+        "channel": channel, "language": "français" if channel == "linkedin" else "English", "post": text, "templates": SCHEMAS,
+        "judgments": [{**{k: f[k] for k in ("title", "caption", "verdict", "tags", "comment")}, "words": words(f["image_url"])} for f in feedback],
+        "visual_feedback": [{"post_title": p["title"], "template": r["template"], "instruction": r["instruction"]} for r, p in sorted(((r, p) for p in posts for r in p["requests"]), key=lambda x: x[0]["requested_at"])],
+        "memes": memes,
+    }
+    schema = {"type": "object", "properties": {"template": {"type": "string", "enum": list(SCHEMAS)}, "data": {"type": "object"}, "reason": {"type": "string", "maxLength": 200}}, "required": ["template", "data", "reason"]}
+    STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    # The agent deliberately has no tools: it can only choose from the supplied context.
+    result = subprocess.run([CLAUDE, "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "opus", "--system-prompt", CHOICE_PROMPT, "--output-format", "json", "--json-schema", json.dumps(schema)], input=json.dumps(payload, ensure_ascii=False), text=True, capture_output=True, timeout=180, cwd=STATE_FILE.parent)
+    if result.returncode:
+        raise RuntimeError(f"Claude exit {result.returncode}: {result.stderr.strip()}")
+    output = json.loads(result.stdout)
+    choice = output.get("structured_output")
+    if output.get("is_error") or not isinstance(choice, dict) or choice.get("template") not in SCHEMAS or not isinstance(choice.get("data"), dict) or not isinstance(choice.get("reason"), str) or not choice["reason"].strip():
+        raise ValueError("réponse structurée invalide")
+    image_id = choice["data"].get("image_item_id")
+    if image_id is not None and image_id not in {i["image_item_id"] for i in memes}:
+        raise ValueError("meme non disponible pour ce canal")
+    return {"template": choice["template"], "data": choice["data"], "reason": textwrap.shorten(choice["reason"], 200, placeholder="…")}
+
+
+def propose_visuals(text, channel):
+    try:
+        return choose_visual(text, channel)
+    except Exception as exc:
+        print(f"choix du visuel : {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
+        return None
+
+
 def sync_notion(state):
     if "notion_since" not in state:
         state["notion_since"] = dt.datetime.now(dt.timezone.utc).isoformat()
@@ -160,7 +208,18 @@ def sync_notion(state):
                 if not text or len(text) > 5000 or (channel, " ".join(text.split())) in sent:
                     print(f"skip {source}: texte vide, trop long ou déjà dans Buffer", file=sys.stderr)
                     continue
-                post = meme("POST", "/api/posts", {"text": text, "channel": channel, "title": title, "source_id": source})
+                payload = {"text": text, "channel": channel, "title": title, "source_id": source}
+                choice = propose_visuals(text, channel)
+                if choice:
+                    payload["visuals"] = [choice]
+                try:
+                    post = meme("POST", "/api/posts", payload)
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 400 or not choice:
+                        raise
+                    print("visuel refusé, reprise avec les mots-clés", file=sys.stderr)
+                    del payload["visuals"]
+                    post = meme("POST", "/api/posts", payload)
                 sources[source] = {"post_id": post["id"], "notion_url": page.get("url")}
                 save(state)
         if not result.get("has_more"):
@@ -176,13 +235,13 @@ def create_page(d, label, img_link):
             "Stage": {"select": {"name": "Draft"}},
             "Channels": {"multi_select": [{"name": label}]},
             "Origin": {"select": {"name": "Daily work"}},
-            "Evidence URL": {"url": img_link},
+            **({"Evidence URL": {"url": img_link}} if img_link else {}),
             "Observed": {"date": {"start": (d.get("draft_at") or d.get("created_at") or dt.date.today().isoformat())[:10]}},
         },
         "children": [
             {"type": "heading_3", "heading_3": {"rich_text": [{"type": "text", "text": {"content": f"Texte {label} (Comm & X)"}}]}},
             *para(d["text"]),
-            {"type": "paragraph", "paragraph": {"rich_text": [{"type": "text", "text": {"content": "Image (copie R2) : " + img_link, "link": {"url": img_link}}}]}},
+            *([{"type": "paragraph", "paragraph": {"rich_text": [{"type": "text", "text": {"content": "Image (copie R2) : " + img_link, "link": {"url": img_link}}}]}}] if img_link else []),
         ],
     })
     # Read back: Stage, channel and the exact text must be stored.
@@ -191,7 +250,7 @@ def create_page(d, label, img_link):
     stored = "".join(t["plain_text"] for b in blocks if b["type"] == "paragraph" for t in b["paragraph"]["rich_text"])
     ok = (back["properties"]["Stage"]["select"]["name"] == "Draft"
           and [o["name"] for o in back["properties"]["Channels"]["multi_select"]] == [label]
-          and stored.startswith(d["text"]) and img_link in stored)
+          and stored.startswith(d["text"]) and (not img_link or img_link in stored))
     if not ok:
         raise RuntimeError(f"Notion readback mismatch for page {page['id']}")
     return page["id"], page["url"]
@@ -239,6 +298,13 @@ def prepare():
             continue
         buffer_channel, label, hour = CHANNELS[post["channel"]]
         st = state.setdefault(f"post:{post['id']}", {})
+        notes = []
+        if st.get("buffer_post_id") and "text" in st and "visual_id" in st and (st["text"] != post["text"] or st["visual_id"] != post["visual_id"]):
+            stale = st.pop("buffer_post_id")
+            st["stale_buffer_post_id"] = stale
+            save(state)
+        if st.get("stale_buffer_post_id"):
+            notes.append(f"Le brouillon Buffer {st['stale_buffer_post_id']} porte une ancienne version : signale-le dans ta réponse, à supprimer.")
         if st.get("buffer_post_id"):
             meme("POST", f"/api/posts/{post['id']}/in-buffer", {})
             st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -252,16 +318,22 @@ def prepare():
             elif source.startswith("notion:"):
                 st["notion_url"] = "https://www.notion.so/" + source.split(":")[1].replace("-", "")
             else:
-                st["notion_page_id"], st["notion_url"] = create_page(post, label, f"{ORIGIN}/visuals/{post['visual_id']}.png")
+                st["notion_page_id"], st["notion_url"] = create_page(post, label, f"{ORIGIN}/visuals/{post['visual_id']}.png" if post["visual_id"] else None)
             save(state)
-        path = IMG_DIR / f"post-{post['id']}-{post['visual_id']}.png"
-        if not path.exists():
-            body, _ = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
-            IMG_DIR.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(body)
+        path = None
+        if post["visual_id"]:
+            path = IMG_DIR / f"post-{post['id']}-{post['visual_id']}.png"
+            if not path.exists():
+                body, _ = meme("GET", urllib.parse.urlparse(post["image_url"]).path, raw=True)
+                IMG_DIR.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+        else:
+            notes.append("Post sans visuel : saute l'étape 2 et ne vérifie pas d'image.")
+        st["text"], st["visual_id"] = post["text"], post["visual_id"]
         out.append({"kind": "post", "post_id": post["id"], "channel": post["channel"], "buffer_channel_id": buffer_channel,
                     "due_at": st.setdefault("due_at", due_at(hour)), "text": post["text"], "title": post["title"],
-                    "image_path": str(path), "image_size": path.stat().st_size, "notion_url": st["notion_url"],
+                    "image_path": str(path) if path else None, "image_size": path.stat().st_size if path else 0, "notion_url": st["notion_url"],
+                    **({"note": " ".join(notes)} if notes else {}),
                     "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done-post {post['id']} <buffer_post_id>"})
     save(state)
     for o in out:
@@ -284,6 +356,10 @@ def done_post(post_id, buffer_post_id):
     st = state.setdefault(f"post:{post_id}", {})
     st["buffer_post_id"] = buffer_post_id
     save(state)
+    if "text" in st and "visual_id" in st:
+        current = next((p for p in meme("GET", "/api/posts")["posts"] if p["id"] == post_id), None)
+        if not current or current["text"] != st["text"] or current["visual_id"] != st["visual_id"]:
+            sys.exit("Le post a changé depuis la création du brouillon Buffer ; il reste à reprendre.")
     res = meme("POST", f"/api/posts/{post_id}/in-buffer", {})
     st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     save(state)
@@ -305,6 +381,21 @@ def answer_visual(request_id, filename):
         sys.exit(1)
     visual = next(v for v in reversed(post["visuals"]) if v["origin"] == "agent")
     print(json.dumps({"request_id": request_id, "post_id": post["id"], "visual_id": visual["id"], "image_url": visual["image_url"]}, ensure_ascii=False))
+
+
+def choose_visual_command(post_id):
+    try:
+        post = next((p for p in meme("GET", "/api/posts")["posts"] if p["id"] == post_id), None)
+        if not post:
+            raise ValueError("post inconnu")
+        if post["state"] != "draft":
+            raise ValueError("le post n'est pas en brouillon")
+        choice = choose_visual(post["text"], post["channel"])
+        updated = meme("POST", f"/api/posts/{post_id}/visuals", choice)
+        visual = next(v for v in updated["visuals"] if v["id"] == updated["visual_id"])
+        print(json.dumps({"post_id": post_id, "visual_id": visual["id"], "template": visual["template"], "reason": visual["reason"], "image_url": visual["image_url"]}, ensure_ascii=False))
+    except Exception as exc:
+        sys.exit(f"choix du visuel : {str(exc).replace(chr(10), ' ')}")
 
 
 def demo():
@@ -332,6 +423,8 @@ if __name__ == "__main__":
         visual_requests()
     elif cmd == ["answer-visual"] and len(sys.argv) == 4:
         answer_visual(*sys.argv[2:])
+    elif cmd == ["choose-visual"] and len(sys.argv) == 3:
+        choose_visual_command(sys.argv[2])
     elif cmd == ["demo"]:
         demo()
     else:

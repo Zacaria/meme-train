@@ -1,7 +1,7 @@
 import { UI_HTML } from "./ui.js";
 import { HttpError, json, readJson } from "./http.js";
 import {
-  answerVisualRequest, createPost, listPosts, listVisualRequests, markPostInBuffer, postsCount, requestVisual, selectVisual, validatePost, visualPng,
+  answerVisualRequest, createPost, listPosts, listVisualRequests, markPostInBuffer, postsCount, requestVisual, selectVisual, updateText, validatePost, visualPng,
 } from "./posts.js";
 
 const VERDICTS = ["nope", "funny", "funny_postable"];
@@ -51,6 +51,11 @@ async function route(request, env, url) {
   if (imgApi && m === "GET") return image(env, imgApi[1]);
   if (pathname === "/api/posts" && m === "POST") return createPost(request, env);
   if (pathname === "/api/posts" && m === "GET") return listPosts(env, url, true);
+  const postApi = pathname.match(/^\/api\/posts\/([\w-]+)(?:\/(visuals|visual|validate))?$/);
+  if (postApi && !postApi[2] && m === "PUT") return updateText(request, env, postApi[1]);
+  if (postApi && postApi[2] === "visuals" && m === "POST") return requestVisual(request, env, postApi[1], true);
+  if (postApi && postApi[2] === "visual" && m === "PUT") return selectVisual(request, env, postApi[1], true);
+  if (postApi && postApi[2] === "validate" && m === "POST") return validatePost(request, env, postApi[1], true);
   const postBuffer = pathname.match(/^\/api\/posts\/([\w-]+)\/in-buffer$/);
   if (postBuffer && m === "POST") return markPostInBuffer(env, postBuffer[1]);
   if (pathname === "/api/visual-requests" && m === "GET") return listVisualRequests(env, url);

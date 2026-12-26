@@ -57,7 +57,10 @@ before(async () => {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   writeFileSync(join(dir, 'token.env'), 'CF_ACCESS_CLIENT_ID=id\nCF_ACCESS_CLIENT_SECRET=secret\n');
   writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ posts: [{ channel: 'linkedin', status: 'scheduled', text: 'déjà   programmé' }, { channel: 'x', status: 'draft', text: 'Already  a Buffer draft' }] }));
-  env = { PATH: process.env.PATH, MEME_TRAIN_ORIGIN: origin, MEME_TRAIN_TOKEN_FILE: join(dir, 'token.env'), MEME_TRAIN_ROUTE_STATE: join(dir, 'state', 'route-drafts.json'), MEME_TRAIN_NOTION_API: `http://127.0.0.1:${server.address().port}`, NOTION_API_KEY: 'dummy', MEME_TRAIN_SNAPSHOT: join(dir, 'snapshot.json'), HERMES_HOME: dir };
+  const fake = join(dir, 'fake-claude');
+  writeFileSync(fake, `#!/usr/bin/env python3\nimport json, pathlib, sys\np = json.load(sys.stdin)\npathlib.Path(${JSON.stringify(join(dir, 'claude-input.json'))}).write_text(json.dumps(p))\nf = pathlib.Path(${JSON.stringify(join(dir, 'claude-output.json'))})\nif not f.exists() or p['channel'] == 'x': sys.exit(1)\nprint(f.read_text())\n`, { mode: 0o755 });
+  writeFileSync(join(dir, 'claude-output.json'), JSON.stringify({ is_error: false, structured_output: { template: 'meme', data: { top: 'Avant', bottom: 'Après' }, reason: 'Un bon choix' } }));
+  env = { PATH: process.env.PATH, MEME_TRAIN_CLAUDE: fake, MEME_TRAIN_ORIGIN: origin, MEME_TRAIN_TOKEN_FILE: join(dir, 'token.env'), MEME_TRAIN_ROUTE_STATE: join(dir, 'state', 'route-drafts.json'), MEME_TRAIN_NOTION_API: `http://127.0.0.1:${server.address().port}`, NOTION_API_KEY: 'dummy', MEME_TRAIN_SNAPSHOT: join(dir, 'snapshot.json'), HERMES_HOME: dir };
   execFileSync('npx', ['wrangler', 'd1', 'migrations', 'apply', 'meme-train', '--local', '--persist-to', dir], { stdio: 'ignore' });
   dev = spawn('npx', ['wrangler', 'dev', '--port', '8797', '--inspector-port', '9232', '--persist-to', dir, '--var', 'ALLOW_NO_ACCESS:1', '--local-upstream', 'localhost:8797'], { stdio: 'ignore', detached: true });
   for (let i = 0; i < 90; i++) {
@@ -82,6 +85,9 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   assert.equal(x.source_id, `notion:${A}:x`);
   assert.equal(linkedin.text, 'Premier paragraphe\n\nSecond paragraphe\n\n- un\n- deux');
   assert.equal(x.text, 'An English draft');
+  // The agent chose the LinkedIn visual; it failed on X, so keywords took over and the post still arrived.
+  assert.deepEqual(linkedin.visuals.map(v => [v.origin, v.template, v.reason]), [['agent', 'meme', 'Un bon choix']]);
+  assert.deepEqual([...new Set(x.visuals.map(v => v.origin))], ['auto']);
   assert.equal(await run('prepare'), '');
   assert.equal((await get('/api/posts')).posts.length, 2);
   assert.equal((await send(`/me/posts/${linkedin.id}/validate`, { validated: true })).status, 200);
@@ -112,6 +118,17 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   assert.equal(updated.requests.at(-1).status, 'done');
   assert.equal(await run('visual-requests'), '');
 
+  // choose-visual adds a version to an existing draft; the agent sees Zacaria's past instructions, and an unknown meme is refused.
+  const redo = await (await send('/api/posts', { channel: 'linkedin', text: 'À refaire' })).json();
+  const chosen = JSON.parse(await run('choose-visual', redo.id));
+  assert.equal(chosen.reason, 'Un bon choix');
+  assert.equal((await get('/api/posts')).posts.find(p => p.id === redo.id).visual_id, chosen.visual_id);
+  const seen = JSON.parse(readFileSync(join(dir, 'claude-input.json'), 'utf8'));
+  assert.equal(seen.post, 'À refaire');
+  assert.deepEqual(seen.visual_feedback.map(f => f.instruction), ["mets l'agent à gauche et moi à droite"]);
+  writeFileSync(join(dir, 'claude-output.json'), JSON.stringify({ is_error: false, structured_output: { template: 'meme', data: { image_item_id: 'inconnu' }, reason: 'Non' } }));
+  await assert.rejects(run('choose-visual', redo.id), e => e.code === 1 && /meme non disponible/.test(e.stderr));
+
   // A post not originating in Notion creates and reads back a page once.
   const direct = await (await send('/api/posts', { channel: 'x', text: 'Direct text' })).json();
   assert.equal((await send(`/me/posts/${direct.id}/validate`, { validated: true })).status, 200);
@@ -126,4 +143,24 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   writeFileSync(statePath, JSON.stringify(state));
   assert.equal(await run('prepare'), '');
   assert.ok((await get('/api/posts?state=in_buffer')).posts.some(p => p.id === direct.id));
+
+  // Text corrected after its Buffer draft was made, then validated again: Hermes gets the corrected version, not a silent « in Buffer ».
+  const put = (path, body) => fetch(origin + path, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const late = await (await send('/api/posts', { channel: 'x', text: 'Before' })).json();
+  await put(`/api/posts/${late.id}/visual`, { visual_id: null });
+  await send(`/api/posts/${late.id}/validate`, { validated: true });
+  const bare = JSON.parse((await run('prepare')).trim());
+  assert.equal(bare.image_path, null);
+  assert.match(bare.note, /sans visuel/);
+  assert.equal(createdPage.properties['Evidence URL'], undefined);
+  await put(`/api/posts/${late.id}`, { text: 'After' });
+  await assert.rejects(run('done-post', late.id, 'old-draft'), e => e.code === 1);
+  assert.equal(await run('prepare'), '');
+  await send(`/api/posts/${late.id}/validate`, { validated: true });
+  const again = JSON.parse((await run('prepare')).trim());
+  assert.equal(again.text, 'After');
+  assert.match(again.note, /old-draft/);
+  await run('done-post', late.id, 'new-draft');
+  assert.equal(await run('prepare'), '');
+  assert.equal((await get('/api/posts?state=in_buffer')).posts.find(p => p.id === late.id).text, 'After');
 });
