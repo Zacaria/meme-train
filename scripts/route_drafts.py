@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -262,6 +263,9 @@ def prepare():
         sync_notion(state)
     except Exception as exc:
         print(f"Notion sync: {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
+    # Before any due_at is set: a date chosen while Buffer refuses calls would be past once it answers again.
+    if SNAPSHOT.exists() and (json.loads(SNAPSHOT.read_text()).get("retry_at") or 0) > time.time():
+        return
     out = []
     for d in meme("GET", "/api/to-post/drafts?state=pending_buffer")["drafts"]:
         if d["channel"] not in CHANNELS:
@@ -337,7 +341,8 @@ def prepare():
                     "done": f"python3 -I ~/repos/meme-train/scripts/route_drafts.py done-post {post['id']} <buffer_post_id>"})
     save(state)
     for o in out:
-        print(json.dumps(o, ensure_ascii=False))
+        # The monitor wakes the agent only when this output changes: the date retries a failed draft once a day.
+        print(json.dumps({**o, "asked_on": dt.date.today().isoformat()}, ensure_ascii=False))
 
 
 def done(item_id, channel, post_id):

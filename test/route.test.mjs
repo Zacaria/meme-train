@@ -91,8 +91,15 @@ test('Notion drafts, validated post and visual agent journey', async () => {
   assert.equal(await run('prepare'), '');
   assert.equal((await get('/api/posts')).posts.length, 2);
   assert.equal((await send(`/me/posts/${linkedin.id}/validate`, { validated: true })).status, 200);
+  // Out of Buffer credits: asking now would fail once, and an unchanged list never wakes the agent again.
+  const snapshot = JSON.parse(readFileSync(join(dir, 'snapshot.json')));
+  writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ ...snapshot, retry_at: Date.now() / 1000 + 3600 }));
+  assert.equal(await run('prepare'), '');
+  assert.ok(!readFileSync(env.MEME_TRAIN_ROUTE_STATE, 'utf8').includes('due_at'), 'no date is fixed while waiting');
+  writeFileSync(join(dir, 'snapshot.json'), JSON.stringify({ ...snapshot, retry_at: Date.now() / 1000 - 1 }));
   const lines = (await run('prepare')).trim().split('\n').map(JSON.parse);
   assert.equal(lines.length, 1);
+  assert.match(lines[0].asked_on, /^\d{4}-\d\d-\d\d$/);
   const pending = lines[0];
   assert.equal(pending.kind, 'post');
   assert.equal(pending.post_id, linkedin.id);
