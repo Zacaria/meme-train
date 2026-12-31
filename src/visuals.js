@@ -392,11 +392,10 @@ function lines(text) {
 function sentences(text) {
   return lines(text).flatMap((l) => l.split(/(?<=[.!?…])\s+(?=[A-ZÀ-ÖØ-Þ0-9«"])/)).map((s) => s.trim()).filter(Boolean);
 }
-const strip = (l) => l.replace(/^(?:[-•*▪︎▸►→✓✔✗✘❌✅👉➡️]|\d+[.)/])\s*/u, "").replace(/\s+/g, " ").trim();
-function bullets(text) {
-  return lines(text).filter((l) => /^(?:[-•*▪︎▸►→✓✔✗✘❌✅👉➡️]|\d+[.)/])\s*\S/u.test(l)).map(strip);
-}
+const BULLET = /^(?:[-•*▪▸►→✓✔✗✘❌✅👉➡][\uFE0E\uFE0F]?|\d+[.)/])\s*/u;
+const strip = (l) => l.replace(BULLET, "").replace(/\s+/g, " ").trim();
 const marked = (text, re) => lines(text).filter((l) => re.test(l)).map(strip).filter(Boolean);
+const bullets = (text) => marked(text, BULLET);
 
 const tidy = (s) => { const t = clean(s, 90).replace(/[.:;,]+$/, ""); return t.charAt(0).toUpperCase() + t.slice(1); };
 function titleOf(text) {

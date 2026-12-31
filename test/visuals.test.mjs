@@ -46,6 +46,13 @@ test("extraction reads the steps, the numbers and the two sides out of the text"
   assert.match(meme.bottom, /migrer la base/);
 });
 
+test("an emoji bullet is removed with its invisible variation selector", () => {
+  // ✔️ is U+2714 U+FE0F: a line holding only the bullet is not a point.
+  assert.equal(extract("meme", "❌ Coder sans test\n✔\uFE0F\n✔\uFE0F Tester").bottom, "Tester");
+  assert.deepEqual(extract("flow", "Pipeline\n➡\uFE0F\n➡\uFE0F Lire\n1. Coder\n- Tester").steps.map((s) => s.label), ["Lire", "Coder", "Tester"]);
+  assert.equal(extract("compare", "▪\uFE0E « Seul » vs équipe").left.name, extract("compare", "▪ « Seul » vs équipe").left.name);
+});
+
 test("delta compares like units only", () => {
   assert.equal(delta("10 min", "30 s"), "÷20");
   assert.equal(delta("100", "250"), "×2,5");
