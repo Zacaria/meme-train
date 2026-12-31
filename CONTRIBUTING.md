@@ -11,3 +11,17 @@ Commit examples:
 Pull request title examples:
 - `docs: clarify contribution guidelines`
 - `feat(api)!: change batch response`
+
+## Checks on a pull request
+
+Every pull request is checked for its title, the message of each commit and the code. Run the code checks locally with:
+
+```sh
+uvx ruff@0.17.8 check .
+npx --yes @biomejs/biome@2.6.12 lint .
+npm test
+```
+
+Biome warnings and infos do not fail the check, only errors do.
+
+Optional: with [lefthook](https://lefthook.dev) installed, `lefthook install` checks the message and the changed files on each commit, and all the code on each push.
