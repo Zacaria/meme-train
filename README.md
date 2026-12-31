@@ -220,11 +220,7 @@ Le Worker vérifie lui-même le JWT Access (`Cf-Access-Jwt-Assertion`, audiences
 
 ## Releases
 
-Publier une release avec les notes générées par GitHub :
-
-```sh
-gh release create <tag> --generate-notes
-```
+La procédure est dans [`CONTRIBUTING.md`](CONTRIBUTING.md#releases) ; les versions publiées sont dans [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Contributeurs
 
