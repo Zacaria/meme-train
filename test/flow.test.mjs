@@ -1,15 +1,14 @@
 // End-to-end flow against a local `wrangler dev` (Access check skipped on localhost only).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { fork, execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import { createHmac } from "node:crypto";
 
-const PORT = 8799;
-const BASE = `http://localhost:${PORT}`;
+let BASE;
 const IMAGE = "https://i.imgflip.com/1ur9b0.jpg";
 const state = mkdtempSync(join(tmpdir(), "meme-train-"));
 let dev, hook;
@@ -25,15 +24,38 @@ before(async () => {
   });
   await new Promise((resolve) => hook.listen(0, '127.0.0.1', resolve));
   execFileSync("npx", ["wrangler", "d1", "migrations", "apply", "meme-train", "--local", "--persist-to", state], { stdio: "ignore" });
-  dev = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", state, "--var", "ALLOW_NO_ACCESS:1", "--var", `BATCH_REQUEST_WEBHOOK_URL:http://127.0.0.1:${hook.address().port}/hook`, "--var", "BATCH_REQUEST_WEBHOOK_SECRET:test-secret", "--local-upstream", `localhost:${PORT}`], { stdio: "ignore", detached: true });
-  for (let i = 0; i < 60; i++) {
-    try { if ((await fetch(BASE + "/me/queue")).ok) return; } catch {}
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  throw new Error("wrangler dev did not start");
+  // Let Wrangler bind the port itself so no other process can take it between probing and startup.
+  dev = fork(new URL(import.meta.resolve("wrangler")), [
+    "dev", "--port", "0", "--persist-to", state,
+    "--var", "ALLOW_NO_ACCESS:1",
+    "--var", `BATCH_REQUEST_WEBHOOK_URL:http://127.0.0.1:${hook.address().port}/hook`,
+    "--var", "BATCH_REQUEST_WEBHOOK_SECRET:test-secret",
+    "--local-upstream", "localhost",
+  ], { silent: true, detached: true });
+  let output = "";
+  const capture = (chunk) => { output = (output + chunk).slice(-8192); };
+  dev.stdout.on("data", capture);
+  dev.stderr.on("data", capture);
+  BASE = await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error(`wrangler dev did not start\n${output}`)), 60_000);
+    dev.once("error", (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    dev.once("close", (code, signal) => {
+      clearTimeout(timeout);
+      reject(new Error(`wrangler dev exited (${signal ?? code})\n${output}`));
+    });
+    dev.on("message", (message) => {
+      const ready = typeof message === "string" ? JSON.parse(message) : message;
+      if (ready.event !== "DEV_SERVER_READY") return;
+      clearTimeout(timeout);
+      resolve(`http://localhost:${ready.port}`);
+    });
+  });
 });
 
-after(() => { if (dev) try { process.kill(-dev.pid); } catch {} hook?.close(); });
+after(() => { if (dev?.pid && dev.exitCode === null && dev.signalCode === null) try { process.kill(-dev.pid); } catch {} hook?.close(); });
 
 const post = (path, body) => fetch(BASE + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
