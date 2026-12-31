@@ -121,7 +121,7 @@ def extract_drafts(blocks):
             finish()
             channel, parts, previous, count = None, [], None, 0
             if kind.startswith("heading_"):
-                match = re.match(r"^\s*Brouillon\s+(LinkedIn|X)\b", plain(block[kind].get("rich_text", [])), re.I)
+                match = re.match(r"^\s*Brouillon\s+(LinkedIn|X)\b", plain(block[kind].get("rich_text", [])), re.IGNORECASE)
                 if match:
                     channel = match.group(1).lower()
             continue
@@ -166,7 +166,7 @@ def choose_visual(text, channel):
     schema = {"type": "object", "properties": {"template": {"type": "string", "enum": list(SCHEMAS)}, "data": {"type": "object"}, "reason": {"type": "string", "maxLength": 200}}, "required": ["template", "data", "reason"]}
     STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
     # The agent deliberately has no tools: it can only choose from the supplied context.
-    result = subprocess.run([CLAUDE, "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "opus", "--system-prompt", CHOICE_PROMPT, "--output-format", "json", "--json-schema", json.dumps(schema)], input=json.dumps(payload, ensure_ascii=False), text=True, capture_output=True, timeout=180, cwd=STATE_FILE.parent)
+    result = subprocess.run([CLAUDE, "-p", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence", "--model", "opus", "--system-prompt", CHOICE_PROMPT, "--output-format", "json", "--json-schema", json.dumps(schema)], input=json.dumps(payload, ensure_ascii=False), text=True, capture_output=True, timeout=180, cwd=STATE_FILE.parent, check=False)
     if result.returncode:
         raise RuntimeError(f"Claude exit {result.returncode}: {result.stderr.strip()}")
     output = json.loads(result.stdout)
@@ -182,7 +182,7 @@ def choose_visual(text, channel):
 def propose_visuals(text, channel):
     try:
         return choose_visual(text, channel)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - without a choice, the Worker falls back on keywords
         print(f"choix du visuel : {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
         return None
 
@@ -205,7 +205,7 @@ def project_settings(ranks):
             str(COMM_CONFIG)], capture_output=True, text=True, check=True, timeout=5)
         entries = json.loads(result.stdout)
         if not isinstance(entries, list):
-            raise ValueError('invalid projects')
+            raise ValueError('invalid projects')  # noqa: TRY004 - caught below to fall back on priority names
         return [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get('name'), str)
                 and isinstance(entry.get('aliases', []), list) and all(isinstance(a, str) and a for a in entry.get('aliases', []))]
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -216,7 +216,7 @@ def match_project(value, title, projects):
     text = value or title
     for entry in projects:
         for name in [entry['name'], *entry.get('aliases', [])]:
-            if re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text or '', re.I):
+            if re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text or '', re.IGNORECASE):
                 return entry['name']
     return value
 
@@ -229,7 +229,7 @@ def page_project(page, projects):
 
 def sync_notion(state, ranks, projects):
     if "notion_since" not in state:
-        state["notion_since"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        state["notion_since"] = dt.datetime.now(dt.UTC).isoformat()
         save(state)
     snapshot = json.loads(SNAPSHOT.read_text())
     sent = {(p.get("channel"), " ".join(p.get("text", "").split())) for p in snapshot["posts"]}  # any Buffer post, drafts included: validating would duplicate it
@@ -313,7 +313,7 @@ def prepare():
     seen_pages = set()
     try:
         seen_pages = sync_notion(state, ranks, projects)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - a Notion failure must not stop the Buffer drafts
         print(f"Notion sync: {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
     # Before any due_at is set: a date chosen while Buffer refuses calls would be past once it answers again.
     if SNAPSHOT.exists() and (json.loads(SNAPSHOT.read_text()).get("retry_at") or 0) > time.time():
@@ -334,7 +334,7 @@ def prepare():
             if page_id not in fetched:
                 try:
                     fetched[page_id] = page_project(notion('GET', f'/pages/{page_id}'), projects)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - one unreadable page must not stop the others
                     print(f"Notion project {page_id}: {str(exc).replace(chr(10), ' ')}", file=sys.stderr)
                     fetched[page_id] = None
             if fetched[page_id]:
@@ -394,7 +394,7 @@ def prepare():
                 notes.append(f"Le brouillon Buffer {st['stale_buffer_post_id']} porte une ancienne version : signale-le dans ta réponse, à supprimer.")
             if st.get("buffer_post_id"):
                 meme("POST", f"/api/posts/{post['id']}/in-buffer", {})
-                st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                st["in_buffer_at"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
                 save(state)
                 continue
             if not st.get("notion_url"):
@@ -438,7 +438,7 @@ def done(item_id, channel, post_id):
     st["buffer_post_id"] = post_id
     save(state)
     res = meme("POST", f"/api/to-post/{item_id}/in-buffer", {"channel": channel})
-    st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    st["in_buffer_at"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     save(state)
     print(json.dumps({"item_id": item_id, "channel": channel, "buffer_post_id": post_id, "notion_url": st["notion_url"], "meme_train": res}, ensure_ascii=False))
 
@@ -453,7 +453,7 @@ def done_post(post_id, buffer_post_id):
         if not current or current["text"] != st["text"] or current["visual_id"] != st["visual_id"]:
             sys.exit("Le post a changé depuis la création du brouillon Buffer ; il reste à reprendre.")
     res = meme("POST", f"/api/posts/{post_id}/in-buffer", {})
-    st["in_buffer_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    st["in_buffer_at"] = dt.datetime.now(dt.UTC).isoformat(timespec="seconds")
     save(state)
     print(json.dumps({"post_id": post_id, "buffer_post_id": buffer_post_id, "meme_train": res}, ensure_ascii=False))
 
@@ -486,7 +486,7 @@ def choose_visual_command(post_id):
         updated = meme("POST", f"/api/posts/{post_id}/visuals", choice)
         visual = next(v for v in updated["visuals"] if v["id"] == updated["visual_id"])
         print(json.dumps({"post_id": post_id, "visual_id": visual["id"], "template": visual["template"], "reason": visual["reason"], "image_url": visual["image_url"]}, ensure_ascii=False))
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - command line: any failure becomes one readable line
         sys.exit(f"choix du visuel : {str(exc).replace(chr(10), ' ')}")
 
 

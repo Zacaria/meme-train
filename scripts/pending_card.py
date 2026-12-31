@@ -50,7 +50,7 @@ def fetch_pending():
 
 def kanban(*args):
     env = {k: v for k, v in os.environ.items() if k not in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD")}
-    out = subprocess.run([HERMES, "kanban", "--board", BOARD, *args], capture_output=True, text=True, env=env, timeout=120)
+    out = subprocess.run([HERMES, "kanban", "--board", BOARD, *args], check=False, capture_output=True, text=True, env=env, timeout=120)
     if out.returncode != 0:
         raise RuntimeError(f"hermes kanban {args[0]} failed: {(out.stderr or out.stdout).strip()}")
     return out.stdout
