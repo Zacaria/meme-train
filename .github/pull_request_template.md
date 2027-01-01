@@ -9,9 +9,11 @@ Every commit and the pull request title must follow Conventional Commits: `type(
 Supported types are `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, and `revert`.
 
 Commit examples:
+
 - `feat: add batch filtering`
 - `fix(api): reject invalid requests`
 
 Pull request title examples:
+
 - `docs: clarify contribution guidelines`
 - `feat(api)!: change batch response`
