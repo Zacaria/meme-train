@@ -122,11 +122,12 @@ export const UI_HTML = `<!doctype html>
 <div id="stage"></div>
 <div class="controls" id="controls" hidden>
   <div class="chips" id="chips"></div>
+  <small>Clavier : ← non · → ça marche · ↑ à poster</small>
   <textarea id="comment" placeholder="Commentaire (optionnel)" maxlength="2000"></textarea>
   <div class="actions">
-    <button class="nope" data-v="nope">← Ça ne marche pas</button>
-    <button class="funny" data-v="funny">Ça marche →</button>
-    <button class="post" data-v="funny_postable">↗ Ça marche, je le posterais</button>
+    <button class="nope" data-v="nope" aria-keyshortcuts="ArrowLeft">← Ça ne marche pas</button>
+    <button class="funny" data-v="funny" aria-keyshortcuts="ArrowRight">Ça marche →</button>
+    <button class="post" data-v="funny_postable" aria-keyshortcuts="ArrowUp">↗ Ça marche, je le posterais</button>
     <button id="redo" type="button">↻ Refaire la visu</button>
   </div>
 </div>
@@ -518,6 +519,17 @@ document.getElementById("redo").onclick = async (e) => {
   } catch (e) { err.textContent = "Demande non envoyée (" + e.message + "), réessaie."; }
   finally { busy = false; button.disabled = false; button.textContent = "↻ Refaire la visu"; }
 };
+
+document.addEventListener("keydown", (e) => {
+  if (view !== "swipe" || busy || !queue.length || !settings.hidden || !requestsPanel.hidden) return;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.target.isContentEditable || e.target.closest("input, textarea, select")) return;
+  if (!["ArrowLeft", "ArrowRight", "ArrowUp"].includes(e.key)) return;
+  const button = controls.querySelector('[aria-keyshortcuts="' + e.key + '"]');
+  if (!button) return;
+  e.preventDefault();
+  button.click();
+});
 
 controls.addEventListener("click", (e) => {
   const b = e.target.closest("button");
