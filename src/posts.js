@@ -58,11 +58,25 @@ export async function createPost(request, env) {
 export async function listPosts(env, url, forApi) {
   const state = url.searchParams.get("state");
   if (state !== null && !STATES.includes(state)) throw new HttpError(400, `state must be one of ${STATES.join(", ")}`);
-  const { results } = await env.DB.prepare(`SELECT id FROM posts ${state ? "WHERE state = ?" : ""} ORDER BY created_at DESC, id`)
-    .bind(...(state ? [state] : [])).all();
-  const posts = [];
-  for (const r of results) posts.push(await postView(env, r.id, forApi));
-  return json({ posts });
+  const where = state ? "WHERE p.state = ?" : "";
+  const args = state ? [state] : [];
+  const { results: rows } = await env.DB.prepare(`${postQuery} ${where} ORDER BY p.created_at DESC, p.id`).bind(...args).all();
+  const { results: versions } = await env.DB.prepare(
+    `SELECT v.post_id, v.id, v.version, v.template, v.ratio, v.data, v.instruction, v.origin, v.reason, v.created_at FROM post_visuals v JOIN posts p ON p.id = v.post_id ${where} ORDER BY v.post_id, v.version`,
+  ).bind(...args).all();
+  const { results: requests } = await env.DB.prepare(
+    `SELECT r.post_id, r.id, r.template, r.ratio, r.instruction, r.status, r.requested_at, r.done_visual_id FROM visual_requests r JOIN posts p ON p.id = r.post_id ${where} ORDER BY r.post_id, r.requested_at`,
+  ).bind(...args).all();
+  const group = (records) => {
+    const byPost = new Map();
+    for (const { post_id, ...record } of records) {
+      if (!byPost.has(post_id)) byPost.set(post_id, []);
+      byPost.get(post_id).push(record);
+    }
+    return byPost;
+  };
+  const visualsByPost = group(versions), requestsByPost = group(requests);
+  return json({ posts: rows.map(row => shapePost(row, visualsByPost.get(row.id) ?? [], requestsByPost.get(row.id) ?? [], forApi)) });
 }
 
 // Hermes created the Buffer draft from the validated post: same circuit as the memes' drafts.
@@ -281,14 +295,20 @@ function dataUri({ bytes, type }) {
   return `data:${type};base64,${btoa(bin)}`;
 }
 
+const postQuery = "SELECT p.id, p.source_id, p.title, p.text, p.channel, p.state, p.visual_id, p.created_at, p.updated_at, p.validated_at, i.source_url AS item_source_url, i.lang AS item_lang FROM posts p LEFT JOIN post_visuals v ON v.id = p.visual_id LEFT JOIN items i ON i.id = json_extract(v.data, '$.image_item_id')";
+
 async function postView(env, id, forApi) {
-  const { item_source_url, item_lang, ...post } = await env.DB.prepare("SELECT p.id, p.source_id, p.title, p.text, p.channel, p.state, p.visual_id, p.created_at, p.updated_at, p.validated_at, i.source_url AS item_source_url, i.lang AS item_lang FROM posts p LEFT JOIN post_visuals v ON v.id = p.visual_id LEFT JOIN items i ON i.id = json_extract(v.data, '$.image_item_id') WHERE p.id = ?").bind(id).first();
+  const post = await env.DB.prepare(`${postQuery} WHERE p.id = ?`).bind(id).first();
   const { results: versions } = await env.DB.prepare(
     "SELECT id, version, template, ratio, data, instruction, origin, reason, created_at FROM post_visuals WHERE post_id = ? ORDER BY version",
   ).bind(id).all();
   const { results: requests } = await env.DB.prepare(
     "SELECT id, template, ratio, instruction, status, requested_at, done_visual_id FROM visual_requests WHERE post_id = ? ORDER BY requested_at",
   ).bind(id).all();
+  return shapePost(post, versions, requests, forApi);
+}
+
+function shapePost({ item_source_url, item_lang, ...post }, versions, requests, forApi) {
   const url = (v) => (forApi ? `https://${HOST}/api/visuals/${v}.png` : `/visuals/${v}.png`);
   const visuals = versions.map((v) => ({ ...v, data: JSON.parse(v.data), image_url: url(v.id) }));
   const selected = visuals.find((v) => v.id === post.visual_id);
