@@ -16,20 +16,23 @@ Pull request title examples:
 - `docs: clarify contribution guidelines`
 - `feat(api)!: change batch response`
 
-## Checks on a pull request
+## Checks
 
-Every pull request is checked for its title, the message of each commit, the code and the GitHub workflows. Run the code checks locally with:
+Every pull request is checked for its title. Pull requests and pushes to `main` are checked for the message of each commit, the code, its formatting, the GitHub workflows and the tests. Run the same checks locally with:
 
 ```sh
 uvx ruff@0.17.8 check .
-npx --yes @biomejs/biome@2.6.12 lint .
+uvx ruff@0.17.8 format --check .
+npx --yes @biomejs/biome@2.6.12 ci --error-on-warnings .
 uvx --from actionlint-py==1.7.12.25 actionlint
 npm test
 ```
 
-Biome warnings and infos do not fail the check, only errors do.
+Format the code with `npx --yes @biomejs/biome@2.6.12 format --write .` and `uvx ruff@0.17.8 format .`.
 
-Optional: with [lefthook](https://lefthook.dev) installed, `lefthook install` checks the message and the changed files on each commit, and all the code on each push.
+Biome errors and warnings fail the check; infos do not.
+
+Optional: with [lefthook](https://lefthook.dev) installed, `lefthook install` checks the message and formats and checks the changed files on each commit, and checks all the code and the workflows on each push.
 
 ## Releases
 
