@@ -488,7 +488,7 @@ async function decide(verdict, dx, dy) {
 }
 
 function frDate(d) {
-  return d ? new Date(d + "T12:00:00Z").toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "";
+  return d ? new Date(d + "T00:00:00Z").toLocaleDateString("fr-FR", { day: "numeric", month: "short", timeZone: "UTC" }) : "";
 }
 
 function setQuick(list) { quick = list; picked = new Set([...picked].filter((t) => quick.includes(t))); drawChips(); }
