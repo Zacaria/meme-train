@@ -7,6 +7,7 @@ Reads GET /api/pending with the Comm & X service token, then:
   count = 0               -> complete --force the card (never unblock: a worker would claim it)
 The open card id lives in a state file. Run it outside a card worker (the Kanban fence blocks writes there).
 """
+
 import argparse
 import json
 import os
@@ -34,13 +35,22 @@ def title(count):
 
 
 def read_token():
-    env = dict(line.split("=", 1) for line in TOKEN_FILE.read_text().splitlines() if "=" in line and not line.startswith("#"))
+    env = dict(
+        line.split("=", 1) for line in TOKEN_FILE.read_text().splitlines() if "=" in line and not line.startswith("#")
+    )
     return env["CF_ACCESS_CLIENT_ID"].strip(), env["CF_ACCESS_CLIENT_SECRET"].strip()
 
 
 def fetch_pending():
     cid, secret = read_token()
-    req = urllib.request.Request(ORIGIN + "/api/pending", headers={"CF-Access-Client-Id": cid, "CF-Access-Client-Secret": secret, "User-Agent": "meme-train-pending-card/1"})
+    req = urllib.request.Request(
+        ORIGIN + "/api/pending",
+        headers={
+            "CF-Access-Client-Id": cid,
+            "CF-Access-Client-Secret": secret,
+            "User-Agent": "meme-train-pending-card/1",
+        },
+    )
     with urllib.request.urlopen(req, timeout=30) as res:
         data = json.load(res)
     if not isinstance(data.get("count"), int) or data["count"] < 0:
@@ -50,7 +60,9 @@ def fetch_pending():
 
 def kanban(*args):
     env = {k: v for k, v in os.environ.items() if k not in ("HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD")}
-    out = subprocess.run([HERMES, "kanban", "--board", BOARD, *args], check=False, capture_output=True, text=True, env=env, timeout=120)
+    out = subprocess.run(
+        [HERMES, "kanban", "--board", BOARD, *args], check=False, capture_output=True, text=True, env=env, timeout=120
+    )
     if out.returncode != 0:
         raise RuntimeError(f"hermes kanban {args[0]} failed: {(out.stderr or out.stdout).strip()}")
     return out.stdout
@@ -72,8 +84,21 @@ def adopt_open_card():
 
 
 def create_card(count):
-    out = kanban("create", title(count), "--body", BODY, "--assignee", "default", "--project", PROJECT,
-                 "--workspace", WORKSPACE, "--initial-status", "blocked", "--json")
+    out = kanban(
+        "create",
+        title(count),
+        "--body",
+        BODY,
+        "--assignee",
+        "default",
+        "--project",
+        PROJECT,
+        "--workspace",
+        WORKSPACE,
+        "--initial-status",
+        "blocked",
+        "--json",
+    )
     try:
         data = json.loads(out)
         card_id = data["id"] if isinstance(data, dict) and "id" in data else data["task"]["id"]
@@ -108,7 +133,9 @@ def sync(count, state, dry_run=False):
         if not card_id:
             return {}, "nothing to do"
         if not dry_run:
-            kanban("complete", "--force", "--summary", "Plus aucun meme en attente : carte fermée toute seule.", card_id)
+            kanban(
+                "complete", "--force", "--summary", "Plus aucun meme en attente : carte fermée toute seule.", card_id
+            )
         return {}, f"complete {card_id}"
     if not card_id and not state.get("card_id") and not dry_run:
         card_id = adopt_open_card()

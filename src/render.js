@@ -7,13 +7,17 @@ import interDisplay from "./fonts/inter-display-extrabold.ttf";
 import monoRegular from "./fonts/mono-regular.ttf";
 import monoBold from "./fonts/mono-bold.ttf";
 
-const FONTS = [interRegular, interSemibold, interDisplay, monoRegular, monoBold].map((b) => new Uint8Array(b));
+const FONTS = [interRegular, interSemibold, interDisplay, monoRegular, monoBold].map(
+  (b) => new Uint8Array(b),
+);
 let ready = null;
 
 export async function renderPng(svg) {
   ready ??= initWasm(wasm);
   await ready;
-  const resvg = new Resvg(svg, { font: { fontBuffers: FONTS, loadSystemFonts: false, defaultFontFamily: "Inter" } });
+  const resvg = new Resvg(svg, {
+    font: { fontBuffers: FONTS, loadSystemFonts: false, defaultFontFamily: "Inter" },
+  });
   const image = resvg.render();
   const png = image.asPng();
   image.free();
