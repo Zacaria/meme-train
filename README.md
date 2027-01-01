@@ -1,5 +1,7 @@
 # meme-train
 
+[English](README.en.md)
+
 Boucle d'entraînement pour que les agents (Comm & X, Hermes) apprennent à produire des memes alignés sur l'humour réel de Zacaria, pour sa communication LinkedIn.
 
 ## La boucle
