@@ -44,7 +44,12 @@ CF-Access-Client-Secret: <client secret>
 {
   "date": "2026-12-20",
   "items": [
-    { "image_url": "https://i.imgflip.com/xxxx.jpg", "title": "Quand la prod tombe un vendredi", "caption": "Template Drake, angle dev lead", "lang": "fr" }
+    {
+      "image_url": "https://i.imgflip.com/xxxx.jpg",
+      "title": "Quand la prod tombe un vendredi",
+      "caption": "Template Drake, angle dev lead",
+      "lang": "fr"
+    }
   ]
 }
 ```
@@ -238,11 +243,11 @@ The UI uses `GET /me/posts`, `POST /me/posts/<id>/visuals` with `{ template, rat
 
 Run `node scripts/render-samples.mjs <dossier>` to render all four templates in both aspect ratios from sample posts.
 
-| Flow / architecture | Before and after in numbers |
-| --- | --- |
-| ![Flow](docs/visuals/flow-16x9.png) | ![Before and after](docs/visuals/before_after-16x9.png) |
-| **Two-column comparison** | **Meme** |
-| ![Comparison](docs/visuals/compare-16x9.png) | ![Meme](docs/visuals/meme-16x9.png) |
+| Flow / architecture                          | Before and after in numbers                             |
+| -------------------------------------------- | ------------------------------------------------------- |
+| ![Flow](docs/visuals/flow-16x9.png)          | ![Before and after](docs/visuals/before_after-16x9.png) |
+| **Two-column comparison**                    | **Meme**                                                |
+| ![Comparison](docs/visuals/compare-16x9.png) | ![Meme](docs/visuals/meme-16x9.png)                     |
 
 See the [4:5 comparison for LinkedIn](docs/visuals/compare-4x5.png).
 
